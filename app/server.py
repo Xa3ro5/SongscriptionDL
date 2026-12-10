@@ -38,6 +38,8 @@ sys.path.insert(0, HERE)
 
 import inscript_convert as ic  # noqa: E402
 import sgauth  # noqa: E402
+import stitch  # noqa: E402
+import transcribe_job as tj  # noqa: E402
 try:
     import pianosynth  # noqa: E402
     AUDIO_OK = pianosynth.HAS_AUDIO
@@ -49,10 +51,11 @@ SITE = "https://www.songscription.ai"
 UA = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) SongscriptionDL/1.0",
       "Accept": "*/*"}
 
-# uuid4-shaped ids only, never anything else
+# uuid4-shaped ids or merged job ids
 UUID_RE = re.compile(r"scores/([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})")
+JOB_ID_RE = re.compile(r"^job-[0-9a-f]{12}$")
 
-_store = {}          # uuid -> prepared dict
+_store = {}          # sid or job_id -> prepared dict
 _lock = threading.Lock()
 
 
@@ -163,6 +166,52 @@ def prepare(sid: str):
     with _lock:
         _store[sid] = data
     return data
+
+
+def summarize_score(sid: str, data: dict):
+    model = data.get("model")
+    n_bars = 0
+    notated_secs = None
+    if model is not None:
+        while True:
+            s, _l = ic._bar_span(model, n_bars)
+            if s >= model.end:
+                break
+            n_bars += 1
+        if model.tempos:
+            bpm = model.tempos[-1][1]
+            notated_secs = float(model.end) * 4 / bpm * 60 if bpm else None
+    caps = {
+        "midi": bool(data.get("midi")),
+        "musicxml": bool(data.get("musicxml")),
+        "mscz": model is not None,
+        "mscx": model is not None,
+        "mp3": bool(data.get("midi")),
+        "songmp3": bool(data.get("orig_audio_url")),
+    }
+    full_secs = None
+    if data.get("orig_bytes"):
+        full_secs = int(round(data["orig_bytes"] * 8 / 192000))
+    return {
+        "id": sid,
+        "title": data["title"],
+        "hasModel": model is not None,
+        "bars": n_bars if n_bars else None,
+        "seconds": round(notated_secs) if notated_secs else None,
+        "fullSeconds": full_secs,
+        "caps": caps,
+        "stitchedChunks": len(data.get("chunks") or []) if data.get("chunks") else None,
+        "seams": data.get("seams") or None,
+    }
+
+
+def store_merged_score(job_id: str, merged_data: dict):
+    with _lock:
+        _store[job_id] = merged_data
+    return summarize_score(job_id, merged_data)
+
+
+_jobs = tj.JobManager(fetch_score_assets, store_merged_score)
 
 
 def find_musescore():
@@ -371,15 +420,38 @@ class Handler(BaseHTTPRequestHandler):
             if parts[1:] == ["auth"]:
                 self._json(sgauth.session_info())
                 return
+            if parts[1:] == ["limits"]:
+                try:
+                    lim = tj.get_transcription_limits()
+                except Exception as e:
+                    return self._json({"error": str(e)}, 502)
+                self._json({
+                    "limits": lim,
+                    "instruments": tj.INSTRUMENTS,
+                    "difficulties": tj.DIFFICULTIES,
+                })
+                return
+            if len(parts) == 4 and parts[1:3] == ["transcribe", "status"]:
+                job = _jobs.get_job(parts[3])
+                if not job:
+                    return self._json({"error": "job not found"}, 404)
+                return self._json(job)
             return self._json({"error": "unknown endpoint"}, 404)
 
-        # /download/<uuid>/<fmt>
+        # /download/<uuid_or_job_id>/<fmt>
         if parts[:1] == ["download"] and len(parts) == 3:
             sid, fmt = parts[1], parts[2]
-            if not UUID_RE.fullmatch("scores/" + sid):
+            is_job = bool(JOB_ID_RE.fullmatch(sid))
+            if not is_job and not UUID_RE.fullmatch("scores/" + sid):
                 return self._json({"error": "invalid score id"}, 400)
             try:
-                data = prepare(sid)
+                if is_job:
+                    with _lock:
+                        data = _store.get(sid)
+                    if not data:
+                        return self._json({"error": "stitched job not found in memory (restart cleared it)"}, 404)
+                else:
+                    data = prepare(sid)
             except urllib.error.HTTPError as e:
                 return self._json({"error": f"Songscription HTTP {e.code} – "
                                             f"check the link / connection"}, 502)
@@ -543,6 +615,101 @@ class Handler(BaseHTTPRequestHandler):
                 _store.clear()
             return self._json(info)
 
+        if u.path == "/api/inspect-link":
+            try:
+                ln = int(self.headers.get("Content-Length", "0"))
+                body = json.loads(self.rfile.read(ln) or b"{}")
+            except Exception:
+                return self._json({"error": "bad request body"}, 400)
+            url = (body.get("url") or "").strip()
+            info = tj.detect_link(url)
+            if info["kind"] == "empty":
+                return self._json({"error": "Paste a YouTube, Instagram, TikTok, or Songscription link first."}, 400)
+            if info["kind"] == "songscription":
+                return self._json({"kind": "songscription", "score_id": info["score_id"], "url": url})
+            if info["kind"] == "unknown":
+                return self._json({"error": "Unsupported link. Paste a YouTube, Instagram, TikTok, or songscription.ai score link."}, 400)
+
+            meta = {"title": f"{info['platform_name']} Audio", "duration": None, "thumbnail": None}
+            if info["kind"] == "youtube":
+                meta = tj.fetch_youtube_metadata(info["url"], info.get("video_id", ""))
+
+            try:
+                lim = tj.get_transcription_limits()
+                rec = lim["recommended"]
+            except Exception:
+                rec = {
+                    "transcription_type": "free",
+                    "max_transcription_length": 30,
+                    "max_youtube_length": 900,
+                    "remaining_count": -1,
+                    "limit_description": "Free tier (fallback)",
+                }
+
+            max_len = float(rec.get("max_transcription_length") or 30)
+            dur = meta.get("duration")
+            segs = stitch.plan_segments(dur, max_len) if dur else []
+            return self._json({
+                "kind": info["kind"],
+                "source": info["source"],
+                "platform": info["platform_name"],
+                "url": info["url"],
+                "title": meta["title"],
+                "duration": dur,
+                "thumbnail": meta.get("thumbnail"),
+                "tier": {
+                    "type": rec.get("transcription_type", "free"),
+                    "maxChunkSeconds": max_len,
+                    "maxYoutubeSeconds": rec.get("max_youtube_length", 900),
+                    "remainingCount": rec.get("remaining_count", -1),
+                    "description": rec.get("limit_description", ""),
+                },
+                "segments": segs,
+                "instruments": tj.INSTRUMENTS,
+                "difficulties": tj.DIFFICULTIES,
+            })
+
+        if u.path == "/api/transcribe/start":
+            try:
+                ln = int(self.headers.get("Content-Length", "0"))
+                body = json.loads(self.rfile.read(ln) or b"{}")
+            except Exception:
+                return self._json({"error": "bad request body"}, 400)
+            url = (body.get("url") or "").strip()
+            info = tj.detect_link(url)
+            if info["kind"] not in ("youtube", "instagram", "tiktok"):
+                return self._json({"error": "Expected a YouTube, Instagram, or TikTok link."}, 400)
+            title = (body.get("title") or "").strip() or f"{info['platform_name']} Track"
+            duration = body.get("duration")
+            if duration is not None:
+                try:
+                    duration = float(duration)
+                except (TypeError, ValueError):
+                    duration = None
+            settings = body.get("settings") or {}
+            try:
+                lim = tj.get_transcription_limits()
+                rec = lim["recommended"]
+            except Exception:
+                rec = {"transcription_type": "free", "max_transcription_length": 30}
+            max_len = float(rec.get("max_transcription_length") or 30)
+            tier_label = f"{rec.get('transcription_type', 'free')} ({int(max_len)}s/chunk)"
+            job = _jobs.start_job(
+                url=info["url"],
+                title=title,
+                source=info["source"],
+                duration=duration,
+                max_chunk_seconds=max_len,
+                settings=settings,
+                tier_label=tier_label,
+            )
+            return self._json(job)
+
+        if u.path.startswith("/api/transcribe/cancel/"):
+            jid = u.path.rsplit("/", 1)[-1]
+            ok = _jobs.cancel_job(jid)
+            return self._json({"ok": ok}, 200 if ok else 404)
+
         if u.path == "/api/prepare":
             try:
                 ln = int(self.headers.get("Content-Length", "0"))
@@ -552,9 +719,14 @@ class Handler(BaseHTTPRequestHandler):
             url = (body.get("url") or "").strip()
             m = UUID_RE.search(url)
             if not m:
-                return self._json({"error": "Link does not look like songscription.ai/scores/... "
-                                            "(expected a score UUID)."}, 400)
-            sid = m.group(1).lower()
+                m_sg = tj.SG_SCORE_RE.search(url)
+                if m_sg:
+                    sid = m_sg.group(1).lower()
+                else:
+                    return self._json({"error": "Link does not look like songscription.ai/scores/... "
+                                                "(expected a score UUID)."}, 400)
+            else:
+                sid = m.group(1).lower()
             try:
                 data = prepare(sid)
             except urllib.error.HTTPError as e:
@@ -562,36 +734,7 @@ class Handler(BaseHTTPRequestHandler):
             except Exception as e:
                 return self._json({"error": f"Download failed: {e}"}, 500)
 
-            model = data.get("model")
-            n_bars = 0
-            notated_secs = None
-            if model is not None:
-                while True:
-                    s, _l = ic._bar_span(model, n_bars)
-                    if s >= model.end:
-                        break
-                    n_bars += 1
-                # notated length from tempo marks (quarter bpm) — the free-plan cut shows here
-                if model.tempos:
-                    bpm = model.tempos[-1][1]
-                    notated_secs = float(model.end) * 4 / bpm * 60 if bpm else None
-            caps = {"midi": bool(data.get("midi")), "musicxml": bool(data.get("musicxml")),
-                    "mscz": model is not None,
-                    "mscx": model is not None,
-                    "mp3": bool(data.get("midi")),
-                    "songmp3": bool(data.get("orig_audio_url"))}
-            # original audio length @192 kbps (their processing bitrate, verified)
-            full_secs = None
-            if data.get("orig_bytes"):
-                full_secs = int(round(data["orig_bytes"] * 8 / 192000))
-            return self._json({
-                "id": sid, "title": data["title"],
-                "hasModel": model is not None,
-                "bars": n_bars if n_bars else None,
-                "seconds": round(notated_secs) if notated_secs else None,
-                "fullSeconds": full_secs,
-                "caps": caps,
-            })
+            return self._json(summarize_score(sid, data))
         return self._json({"error": "unknown endpoint"}, 404)
 
 

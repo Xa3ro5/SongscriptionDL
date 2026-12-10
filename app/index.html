@@ -77,12 +77,53 @@
   .spin{display:inline-block;width:14px;height:14px;border:2px solid var(--mut);border-top-color:var(--acc);
         border-radius:50%;animation:r 1s linear infinite;vertical-align:-2px;margin-right:6px}
   @keyframes r{to{transform:rotate(360deg)}}
+
+  /* Transcription Settings Modal / Panel */
+  .modal-bg{display:none;position:fixed;inset:0;background:rgba(6,9,14,.76);backdrop-filter:blur(4px);
+            z-index:50;align-items:center;justify-content:center;padding:18px;overflow:auto}
+  .modal-bg.open{display:flex}
+  .modal{background:var(--card);border:1px solid var(--line);border-radius:16px;width:min(680px,100%);
+         max-height:92vh;overflow:auto;padding:22px;box-shadow:0 24px 60px rgba(0,0,0,.55)}
+  .modal-head{display:flex;justify-content:space-between;align-items:flex-start;gap:14px;margin-bottom:16px}
+  .modal-head h2{margin:0;font-size:19px}
+  .track-bar{display:flex;gap:12px;align-items:center;background:#10141b;border:1px solid var(--line);
+             border-radius:11px;padding:10px 12px;margin-bottom:16px}
+  .track-bar img{width:68px;height:50px;object-fit:cover;border-radius:7px;background:#0b0e13;flex-shrink:0}
+  .track-meta{flex:1;min-width:0}
+  .track-meta input{width:100%;padding:6px 10px;font-size:14px;margin-bottom:4px}
+  .track-sub{font-size:12.5px;color:var(--mut);display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+  .pill{display:inline-block;font-size:11.5px;padding:2px 8px;border-radius:99px;background:#233246;color:var(--acc)}
+  .pill.ok{background:#183326;color:var(--ok)}
+  .pill.warn{background:#332813;color:var(--warn)}
+  .form-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin-bottom:14px}
+  @media(max-width:560px){.form-grid{grid-template-columns:1fr}}
+  .fg{display:flex;flex-direction:column;gap:5px}
+  .fg.full{grid-column:1/-1}
+  .fg label{font-size:12.5px;color:var(--mut);font-weight:600}
+  .fg select,.fg textarea{background:#10141b;border:1px solid var(--line);border-radius:9px;color:var(--tx);
+                          padding:9px 11px;font-size:14px;font-family:inherit;outline:none}
+  .fg select:focus,.fg textarea:focus{border-color:var(--acc)}
+  .seg-box{background:#10141b;border:1px solid var(--line);border-radius:10px;padding:10px 12px;margin-bottom:16px}
+  .seg-box .seg-head{font-size:12.5px;color:var(--mut);margin-bottom:6px;display:flex;justify-content:space-between;flex-wrap:wrap;gap:6px}
+  .seg-chips{display:flex;flex-wrap:wrap;gap:6px}
+  .seg-chip{font-size:11.5px;padding:3px 8px;border-radius:7px;background:var(--card2);border:1px solid var(--line);color:var(--tx)}
+  .seg-chip.active{border-color:var(--acc);color:var(--acc)}
+  .seg-chip.done{border-color:#2e6b4a;background:#142b1f;color:var(--ok)}
+  .seg-chip.err{border-color:#6e2c2c;background:#2b1515;color:var(--err)}
+  .chk-row{display:flex;align-items:center;gap:8px;font-size:13.5px;color:var(--tx);cursor:pointer}
+  .modal-foot{display:flex;justify-content:flex-end;gap:10px;margin-top:8px}
+
+  /* Job Progress Card */
+  .job-card{display:none}
+  .job-card.show{display:block}
+  .bar-wrap{height:9px;background:#10141b;border:1px solid var(--line);border-radius:99px;overflow:hidden;margin:10px 0 12px}
+  .bar-fill{height:100%;width:0;background:linear-gradient(90deg,#2b8ecd,#59c2ff,#7ee2a8);transition:width .35s ease}
 </style>
 </head>
 <body>
 <div class="wrap">
   <h1>🎧 Songscription <span class="logo">Downloader</span></h1>
-  <div class="sub">Paste a songscription.ai score link to download MIDI, MSCZ, MSCX, MusicXML, and MP3 — optimized for MuseScore Studio 4.</div>
+  <div class="sub">Paste a <b>YouTube / Instagram / TikTok</b> music link to transcribe &amp; stitch the full song automatically, or paste a <b>songscription.ai</b> score link to download MIDI, MSCZ, MSCX, MusicXML, and MP3.</div>
 
   <div class="card">
     <div class="authbar">
@@ -155,11 +196,131 @@
 
   <div class="card">
     <div class="row">
-      <input id="url" type="url" placeholder="https://www.songscription.ai/scores/xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"
+      <input id="url" type="url" placeholder="Paste YouTube / Instagram / TikTok link, or songscription.ai/scores/..."
              spellcheck="false">
-      <button class="primary" id="go">Load score</button>
+      <button class="primary" id="go">Analyze / Load</button>
     </div>
     <div id="status"></div>
+  </div>
+
+  <!-- Live Transcription & Stitching Progress Card -->
+  <div class="card job-card" id="jobCard">
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
+      <div>
+        <div style="font-weight:700;font-size:17px" id="jobTitle">Transcribing…</div>
+        <div style="font-size:13px;color:var(--mut)" id="jobSub">—</div>
+      </div>
+      <button class="ghost" id="btnCancelJob" type="button">Cancel</button>
+    </div>
+    <div class="bar-wrap"><div class="bar-fill" id="jobBar"></div></div>
+    <div class="seg-chips" id="jobSegs"></div>
+  </div>
+
+  <!-- Songscription Settings Panel Modal -->
+  <div class="modal-bg" id="settingsModal" role="dialog" aria-modal="true" aria-labelledby="cfgHeading">
+    <div class="modal">
+      <div class="modal-head">
+        <div>
+          <h2 id="cfgHeading">🎼 Songscription Transcription Settings</h2>
+          <div class="hint">Choose instrument &amp; musical settings — the full song will be split dynamically for your tier and stitched seamlessly.</div>
+        </div>
+        <button class="ghost" id="btnCloseSettings" type="button">✕</button>
+      </div>
+
+      <div class="track-bar">
+        <img id="cfgThumb" alt="" style="display:none">
+        <div class="track-meta">
+          <input id="cfgTitle" type="text" placeholder="Song title">
+          <div class="track-sub">
+            <span id="cfgPlatform">YouTube</span>
+            <span id="cfgDuration">—</span>
+            <span class="pill" id="cfgTier">Tier: —</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="seg-box">
+        <div class="seg-head">
+          <span id="cfgSegSummary">Dynamic chunk plan</span>
+          <span style="color:var(--ok)">Overlap-aligned seamless stitching</span>
+        </div>
+        <div class="seg-chips" id="cfgSegChips"></div>
+      </div>
+
+      <div class="form-grid">
+        <div class="fg">
+          <label for="cfgInstrument">Instrument</label>
+          <select id="cfgInstrument"></select>
+        </div>
+        <div class="fg">
+          <label for="cfgMode">Transcription Mode</label>
+          <select id="cfgMode">
+            <option value="direct">Direct Transcription (instrument in audio)</option>
+            <option value="cover">Cover / Arrangement (arrange full song)</option>
+          </select>
+        </div>
+        <div class="fg">
+          <label for="cfgDifficulty">Difficulty / Complexity</label>
+          <select id="cfgDifficulty"></select>
+        </div>
+        <div class="fg">
+          <label for="cfgTimeSig">Time Signature</label>
+          <select id="cfgTimeSig">
+            <option value="auto">Auto-detect</option>
+            <option value="4/4">4/4</option>
+            <option value="3/4">3/4</option>
+            <option value="6/8">6/8</option>
+            <option value="2/4">2/4</option>
+            <option value="2/2">2/2</option>
+            <option value="12/8">12/8</option>
+            <option value="5/4">5/4</option>
+            <option value="7/8">7/8</option>
+          </select>
+        </div>
+        <div class="fg">
+          <label for="cfgKeySig">Key Signature</label>
+          <select id="cfgKeySig">
+            <option value="auto">Auto-detect</option>
+            <option value="C major">C Major / A Minor</option>
+            <option value="G major">G Major / E Minor</option>
+            <option value="D major">D Major / B Minor</option>
+            <option value="A major">A Major / F# Minor</option>
+            <option value="E major">E Major / C# Minor</option>
+            <option value="B major">B Major / G# Minor</option>
+            <option value="F# major">F# Major / D# Minor</option>
+            <option value="F major">F Major / D Minor</option>
+            <option value="Bb major">Bb Major / G Minor</option>
+            <option value="Eb major">Eb Major / C Minor</option>
+            <option value="Ab major">Ab Major / F Minor</option>
+            <option value="Db major">Db Major / Bb Minor</option>
+            <option value="Gb major">Gb Major / Eb Minor</option>
+          </select>
+        </div>
+        <div class="fg" id="fgLyricsMode" style="display:none">
+          <label for="cfgLyricsMode">Lyrics Mode</label>
+          <select id="cfgLyricsMode">
+            <option value="auto">Auto-detect lyrics</option>
+            <option value="none">No lyrics</option>
+            <option value="manual">Manual lyrics</option>
+          </select>
+        </div>
+        <div class="fg full" id="fgLyricsText" style="display:none">
+          <label for="cfgLyrics">Lyrics (optional)</label>
+          <textarea id="cfgLyrics" rows="3" placeholder="Paste song lyrics here…"></textarea>
+        </div>
+        <div class="fg full" id="fgFingerings">
+          <label class="chk-row">
+            <input type="checkbox" id="cfgFingerings" checked>
+            Include piano fingerings in notation
+          </label>
+        </div>
+      </div>
+
+      <div class="modal-foot">
+        <button class="ghost" id="btnCancelSettings" type="button">Cancel</button>
+        <button class="primary" id="btnStartConvert" type="button">Save &amp; Convert Full Song</button>
+      </div>
+    </div>
   </div>
 
   <div class="card info" id="infoCard">
@@ -367,35 +528,227 @@ $('#btnLogout').addEventListener('click', async ()=>{
 $('#go').addEventListener('click', load);
 $('#url').addEventListener('keydown', e => { if(e.key==='Enter') load(); });
 
+let pendingLink = null;
+let activeJobId = null;
+let jobTimer = null;
+
+function fmtSec(s){
+  if(s == null || isNaN(s)) return '?';
+  const m = Math.floor(s / 60);
+  const sec = Math.round(s % 60);
+  return m + ':' + String(sec).padStart(2, '0');
+}
+
+function showScoreResult(j){
+  cur = j;
+  $('#sTitle').textContent = j.title;
+  const bits = [];
+  if(j.stitchedChunks && j.stitchedChunks > 1) bits.push('stitched from ' + j.stitchedChunks + ' seamless segments');
+  if(j.bars) bits.push(j.bars + ' measures');
+  if(j.seconds && j.fullSeconds && j.fullSeconds - j.seconds > 15 && !j.stitchedChunks)
+    bits.push('transcription ' + fmtSec(j.seconds) + ' of ' + fmtSec(j.fullSeconds));
+  else if(j.seconds) bits.push('~' + fmtSec(j.seconds));
+  $('#sMeta').textContent = bits.join(' · ') || 'ready';
+  const isCut = Boolean(!j.stitchedChunks && j.fullSeconds && j.seconds && j.fullSeconds - j.seconds > 15);
+  $('#cutNotice').classList.toggle('show', isCut);
+  document.getElementById('infoCard').classList.add('loaded');
+  document.getElementById('infoCard').style.display = 'block';
+  document.querySelectorAll('.fmt').forEach(el=>{
+    const key = el.dataset.fmt.replace('-', '');
+    const ok = j.caps[key];
+    el.classList.toggle('disabled', !ok);
+  });
+}
+
+function loadSavedSettings(){
+  try{ return JSON.parse(localStorage.getItem('sg_dl_settings') || '{}'); }catch(_){ return {}; }
+}
+function saveSettings(s){
+  try{ localStorage.setItem('sg_dl_settings', JSON.stringify(s)); }catch(_){}
+}
+
+function updateSettingsVisibility(){
+  if(!pendingLink) return;
+  const instId = $('#cfgInstrument').value;
+  const info = (pendingLink.instruments || []).find(x => x.id === instId) || {};
+  const modeSel = $('#cfgMode');
+  const coverOpt = modeSel.querySelector('option[value="cover"]');
+  if(coverOpt){
+    coverOpt.disabled = !info.supportsCover;
+    if(!info.supportsCover && modeSel.value === 'cover') modeSel.value = 'direct';
+  }
+  $('#fgFingerings').style.display = info.supportsFingerings ? '' : 'none';
+  $('#fgLyricsMode').style.display = info.supportsLyrics ? '' : 'none';
+  $('#fgLyricsText').style.display = (info.supportsLyrics && $('#cfgLyricsMode').value === 'manual') ? '' : 'none';
+}
+
+$('#cfgInstrument').addEventListener('change', updateSettingsVisibility);
+$('#cfgLyricsMode').addEventListener('change', updateSettingsVisibility);
+
+function openSettingsModal(data){
+  pendingLink = data;
+  const saved = loadSavedSettings();
+  $('#cfgTitle').value = data.title || '';
+  $('#cfgPlatform').textContent = data.platform || 'Music Link';
+  $('#cfgDuration').textContent = data.duration ? ('Length: ' + fmtSec(data.duration)) : 'Length: detected automatically';
+  const thumb = $('#cfgThumb');
+  if(data.thumbnail){ thumb.src = data.thumbnail; thumb.style.display = ''; }
+  else { thumb.style.display = 'none'; }
+
+  const tier = data.tier || {};
+  const tierEl = $('#cfgTier');
+  tierEl.textContent = 'Tier: ' + (tier.type || 'free') + ' · max ' + Math.round(tier.maxChunkSeconds || 30) + 's/part';
+  tierEl.className = 'pill ' + ((tier.maxChunkSeconds || 30) >= 60 ? 'ok' : 'warn');
+
+  const segs = data.segments || [];
+  if(segs.length > 0){
+    const ov = segs.length > 1 ? (' · ' + segs[0].overlap_next.toFixed(1) + 's overlap') : '';
+    $('#cfgSegSummary').textContent = segs.length === 1
+      ? 'Fits in 1 single segment (no split needed)'
+      : ('Dynamic plan: ' + segs.length + ' balanced segments' + ov);
+    $('#cfgSegChips').innerHTML = segs.map(s =>
+      '<span class="seg-chip">Part ' + (s.index + 1) + ': ' + fmtSec(s.start) + '–' + fmtSec(s.end) + '</span>'
+    ).join('');
+  }else{
+    $('#cfgSegSummary').textContent = 'Dynamic plan: will auto-split based on detected audio length';
+    $('#cfgSegChips').innerHTML = '<span class="seg-chip">Part 1 starts at 0:00 (remaining parts scheduled automatically)</span>';
+  }
+
+  const instSel = $('#cfgInstrument');
+  instSel.innerHTML = (data.instruments || []).map(i =>
+    '<option value="' + i.id + '">' + i.label + '</option>'
+  ).join('');
+  instSel.value = saved.instrument || 'piano';
+
+  const diffSel = $('#cfgDifficulty');
+  diffSel.innerHTML = (data.difficulties || []).map(d =>
+    '<option value="' + d.value + '">' + d.label + '</option>'
+  ).join('');
+  diffSel.value = saved.difficulty_level != null ? String(saved.difficulty_level) : '0';
+
+  $('#cfgMode').value = saved.mode || 'direct';
+  $('#cfgTimeSig').value = saved.time_signature || 'auto';
+  $('#cfgKeySig').value = saved.key_signature || 'auto';
+  $('#cfgFingerings').checked = saved.opens_with_fingerings !== false;
+  $('#cfgLyricsMode').value = saved.lyrics_mode || 'auto';
+  $('#cfgLyrics').value = '';
+
+  updateSettingsVisibility();
+  $('#settingsModal').classList.add('open');
+}
+
+function closeSettingsModal(){
+  $('#settingsModal').classList.remove('open');
+}
+$('#btnCloseSettings').addEventListener('click', closeSettingsModal);
+$('#btnCancelSettings').addEventListener('click', closeSettingsModal);
+
+function renderJob(j){
+  const card = $('#jobCard');
+  card.classList.add('show');
+  $('#jobTitle').textContent = j.title + (j.tier_label ? (' · ' + j.tier_label) : '');
+  $('#jobSub').textContent = j.message || j.status;
+  $('#jobBar').style.width = (j.progress || 0) + '%';
+  $('#btnCancelJob').style.display = (j.status === 'running' || j.status === 'stitching') ? '' : 'none';
+  $('#jobSegs').innerHTML = (j.segments || []).map(s => {
+    const cls = s.state === 'done' ? 'done' : s.state === 'error' ? 'err' : (s.state !== 'pending' ? 'active' : '');
+    const icon = s.state === 'done' ? '✔ ' : s.state === 'error' ? '✖ ' : (s.state !== 'pending' ? '⏳ ' : '');
+    return '<span class="seg-chip ' + cls + '">' + icon + 'Part ' + (s.index + 1) + ' (' + fmtSec(s.start) + '–' + fmtSec(s.end) + ')</span>';
+  }).join('');
+}
+
+async function pollJob(jobId){
+  try{
+    const r = await fetch('/api/transcribe/status/' + jobId);
+    if(!r.ok) return;
+    const j = await r.json();
+    renderJob(j);
+    if(j.status === 'done'){
+      clearInterval(jobTimer); jobTimer = null; activeJobId = null;
+      if(j.result) showScoreResult(j.result);
+      setStatus('✔ Full song transcribed &amp; stitched — pick a format below.', 'okc');
+    }else if(j.status === 'error' || j.status === 'cancelled'){
+      clearInterval(jobTimer); jobTimer = null; activeJobId = null;
+      setStatus('✖ ' + (j.error || j.message || 'Transcription stopped.'), 'err');
+    }
+  }catch(_){}
+}
+
+$('#btnCancelJob').addEventListener('click', async ()=>{
+  if(!activeJobId) return;
+  await fetch('/api/transcribe/cancel/' + activeJobId, {method:'POST'});
+});
+
+$('#btnStartConvert').addEventListener('click', async ()=>{
+  if(!pendingLink) return;
+  const settings = {
+    instrument: $('#cfgInstrument').value,
+    mode: $('#cfgMode').value,
+    difficulty_level: Number($('#cfgDifficulty').value),
+    time_signature: $('#cfgTimeSig').value,
+    key_signature: $('#cfgKeySig').value,
+    opens_with_fingerings: $('#cfgFingerings').checked,
+    lyrics_mode: $('#fgLyricsMode').style.display === 'none' ? 'none' : $('#cfgLyricsMode').value,
+    lyrics: $('#cfgLyrics').value.trim(),
+  };
+  saveSettings(settings);
+  const payload = {
+    url: pendingLink.url,
+    title: $('#cfgTitle').value.trim() || pendingLink.title,
+    source: pendingLink.source,
+    duration: pendingLink.duration,
+    settings,
+  };
+  closeSettingsModal();
+  document.getElementById('infoCard').style.display = 'none';
+  setStatus('<span class="spin"></span>Starting full-song transcription job…');
+  try{
+    const r = await fetch('/api/transcribe/start', {
+      method: 'POST',
+      headers: {'content-type': 'application/json'},
+      body: JSON.stringify(payload),
+    });
+    const j = await r.json();
+    if(!r.ok) throw new Error(j.error || ('HTTP ' + r.status));
+    activeJobId = j.id;
+    renderJob(j);
+    setStatus('<span class="spin"></span>Transcribing in segments on Songscription…');
+    if(jobTimer) clearInterval(jobTimer);
+    jobTimer = setInterval(()=>pollJob(j.id), 2000);
+  }catch(err){
+    setStatus('✖ ' + err.message, 'err');
+  }
+});
+
 async function load(){
   const url = $('#url').value.trim();
-  if(!url){ setStatus('Paste a score link first.', 'err'); return; }
+  if(!url){ setStatus('Paste a YouTube / music link or Songscription score link first.', 'err'); return; }
   $('#go').disabled = true;
-  setStatus('<span class="spin"></span>Contacting songscription.ai …');
+  setStatus('<span class="spin"></span>Inspecting link &amp; checking your Songscription tier…');
   try{
-    const r = await fetch('/api/prepare', {method:'POST', headers:{'content-type':'application/json'},
-                                           body: JSON.stringify({url})});
-    const j = await r.json();
-    if(!r.ok){ throw new Error(j.error || ('HTTP '+r.status)); }
-    cur = j;
-    $('#sTitle').textContent = j.title;
-    const fmt = s => Math.floor(s/60)+':'+String(Math.round(s)%60).padStart(2,'0');
-    const bits = [];
-    if(j.bars) bits.push(j.bars + ' measures');
-    if(j.seconds && j.fullSeconds && j.fullSeconds - j.seconds > 15)
-      bits.push('transcription ' + fmt(j.seconds) + ' of ' + fmt(j.fullSeconds));
-    else if(j.seconds) bits.push('~' + fmt(j.seconds));
-    $('#sMeta').textContent = bits.join(' · ') || 'ready';
-    const isCut = Boolean(j.fullSeconds && j.seconds && j.fullSeconds - j.seconds > 15);
-    $('#cutNotice').classList.toggle('show', isCut);
-    document.getElementById('infoCard').classList.add('loaded');
-    document.getElementById('infoCard').style.display='block';
-    document.querySelectorAll('.fmt').forEach(el=>{
-      const key = el.dataset.fmt.replace('-', '');
-      const ok = j.caps[key];
-      el.classList.toggle('disabled', !ok);
+    const ir = await fetch('/api/inspect-link', {
+      method: 'POST',
+      headers: {'content-type': 'application/json'},
+      body: JSON.stringify({url}),
     });
-    setStatus('✔ Score ready — pick a format below.', 'okc');
+    const ij = await ir.json();
+    if(!ir.ok) throw new Error(ij.error || ('HTTP ' + ir.status));
+
+    if(ij.kind === 'songscription'){
+      $('#jobCard').classList.remove('show');
+      setStatus('<span class="spin"></span>Loading score from songscription.ai…');
+      const r = await fetch('/api/prepare', {
+        method:'POST', headers:{'content-type':'application/json'},
+        body: JSON.stringify({url}),
+      });
+      const j = await r.json();
+      if(!r.ok) throw new Error(j.error || ('HTTP ' + r.status));
+      showScoreResult(j);
+      setStatus('✔ Score ready — pick a format below.', 'okc');
+    }else{
+      setStatus('Configure transcription settings and click "Save & Convert Full Song".', '');
+      openSettingsModal(ij);
+    }
   }catch(err){
     setStatus('✖ ' + err.message, 'err');
   }finally{
