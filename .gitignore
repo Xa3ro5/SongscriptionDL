@@ -1,0 +1,29 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.venv/
+venv/
+env/
+
+# Runtime & Auth Session (never commit personal tokens)
+app/session.json
+app/session.json.tmp
+*.tmp
+*.log
+
+# Local debug / scratch exports
+app/_*
+app/d_*.bin
+app/h_*.txt
+app/m.json
+app/meta_probe.json
+app/anon_key.txt
+
+# OS & Editors
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+graphify-out/

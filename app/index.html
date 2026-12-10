@@ -1,0 +1,421 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Songscription Downloader</title>
+<style>
+  :root{
+    --bg:#0e1116; --card:#171c24; --card2:#1d232e; --line:#2a3342;
+    --tx:#e8edf4; --mut:#8b98ab; --acc:#59c2ff; --ok:#7ee2a8; --warn:#ffcf70; --err:#ff8b8b;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:radial-gradient(1200px 600px at 70% -10%,#16202c 0%,var(--bg) 60%);
+       color:var(--tx);font:15px/1.5 "Segoe UI",system-ui,sans-serif;min-height:100vh;display:flex;justify-content:center;padding:48px 16px}
+  .wrap{width:min(860px,100%)}
+  h1{font-size:26px;margin:0 0 4px}
+  h1 .logo{color:var(--acc)}
+  .sub{color:var(--mut);margin-bottom:28px}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:20px;margin-bottom:18px}
+  .row{display:flex;gap:10px;flex-wrap:wrap}
+  input[type=url],input[type=email],input[type=password],input[type=text],textarea.tok{
+    background:#10141b;border:1px solid var(--line);border-radius:10px;color:var(--tx);
+    padding:11px 14px;font-size:14.5px;outline:none;font-family:inherit}
+  input[type=url]{flex:1;min-width:240px;font-size:15px}
+  input[type=email],input[type=password],input[type=text]{flex:1;min-width:180px}
+  input:focus,textarea.tok:focus{border-color:var(--acc)}
+  textarea.tok{width:100%;min-height:68px;resize:vertical;font-family:ui-monospace,Consolas,monospace;font-size:12px}
+  button.primary{background:linear-gradient(180deg,#3ea6e8,#2b8ecd);border:none;color:#06121c;font-weight:700;
+                 border-radius:10px;padding:11px 20px;cursor:pointer;font-size:14.5px;white-space:nowrap}
+  button.primary:hover{filter:brightness(1.08)}
+  button:disabled{opacity:.45;cursor:not-allowed}
+  button.ghost{background:var(--card2);border:1px solid var(--line);color:var(--tx);border-radius:9px;
+               padding:7px 14px;cursor:pointer;font-size:13.5px}
+  button.ghost:hover{border-color:var(--acc)}
+  .oauth-row{display:flex;gap:10px;flex-wrap:wrap;margin-bottom:14px}
+  button.oauth{flex:1;min-width:200px;display:flex;align-items:center;justify-content:center;gap:10px;
+               border-radius:10px;padding:10px 16px;font-size:14.5px;font-weight:600;cursor:pointer;border:1px solid var(--line);
+               transition:filter .12s,border-color .12s}
+  button.oauth.google{background:#ffffff;color:#1f1f1f;border-color:#dadce0}
+  button.oauth.google:hover{filter:brightness(.95)}
+  button.oauth.apple{background:#000000;color:#ffffff;border-color:#3a3f4b}
+  button.oauth.apple:hover{border-color:#8b98ab}
+  .divider{display:flex;align-items:center;gap:10px;color:var(--mut);font-size:12px;margin:12px 0}
+  .divider::before,.divider::after{content:"";flex:1;height:1px;background:var(--line)}
+  .authbar{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+  .authbar .who{font-size:14px;color:var(--mut)}
+  .authbar .who b{color:var(--tx)}
+  .authpanel{display:none;margin-top:14px;padding-top:14px;border-top:1px solid var(--line)}
+  .authpanel.open{display:block}
+  .tabs{display:flex;gap:8px;margin-bottom:12px;flex-wrap:wrap}
+  .tab{background:transparent;border:1px solid var(--line);color:var(--mut);border-radius:8px;
+       padding:6px 12px;cursor:pointer;font-size:13px}
+  .tab.active{background:#233246;border-color:var(--acc);color:var(--acc);font-weight:600}
+  .field{display:flex;flex-direction:column;gap:8px}
+  .hint{color:var(--mut);font-size:12.5px;line-height:1.45}
+  #authMsg{margin-top:8px;font-size:13px;min-height:18px}
+  #status{margin-top:10px;color:var(--mut);min-height:22px}
+  .err{color:var(--err)!important}
+  .okc{color:var(--ok)!important}
+  .info{display:none}
+  .info .title{font-size:20px;font-weight:700;margin-bottom:2px}
+  .info .meta{color:var(--mut);margin-bottom:16px}
+  .notice{display:none;background:#241d10;border:1px solid #5a4a22;color:#ffd98a;border-radius:10px;
+          padding:10px 14px;margin-bottom:14px;font-size:13.5px;line-height:1.5}
+  .notice.show{display:block}
+  .fmts{display:grid;grid-template-columns:repeat(auto-fill,minmax(180px,1fr));gap:12px}
+  .fmt{background:var(--card2);border:1px solid var(--line);border-radius:12px;padding:14px;text-align:left;cursor:pointer;
+       color:var(--tx);transition:transform .08s ease, border-color .12s}
+  .fmt:hover{transform:translateY(-2px);border-color:var(--acc)}
+  .fmt.disabled{opacity:.4;cursor:not-allowed;transform:none!important}
+  .fmt .icon{font-size:22px}
+  .fmt .name{font-weight:700;margin:6px 0 2px}
+  .fmt .desc{color:var(--mut);font-size:12.5px;line-height:1.35}
+  .badge{display:inline-block;margin-left:6px;font-size:11px;padding:1px 7px;border-radius:99px;
+         background:#233246;color:var(--acc);vertical-align:middle}
+  .foot{color:var(--mut);font-size:12.5px;margin-top:26px;line-height:1.6}
+  .spin{display:inline-block;width:14px;height:14px;border:2px solid var(--mut);border-top-color:var(--acc);
+        border-radius:50%;animation:r 1s linear infinite;vertical-align:-2px;margin-right:6px}
+  @keyframes r{to{transform:rotate(360deg)}}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>🎧 Songscription <span class="logo">Downloader</span></h1>
+  <div class="sub">Paste a songscription.ai score link to download MIDI, MSCZ, MSCX, MusicXML, and MP3 — optimized for MuseScore Studio 4.</div>
+
+  <div class="card">
+    <div class="authbar">
+      <div class="who" id="authWho">🔓 Anonymous mode (public / shared scores only)</div>
+      <div style="display:flex;gap:8px">
+        <button class="ghost" id="btnToggleLogin">Sign in to Songscription</button>
+        <button class="ghost" id="btnLogout" style="display:none">Sign out</button>
+      </div>
+    </div>
+
+    <div class="authpanel" id="authPanel">
+      <div class="oauth-row">
+        <button class="oauth google" id="btnOAuthGoogle" type="button">
+          <svg width="18" height="18" viewBox="0 0 48 48" aria-hidden="true">
+            <path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"/>
+            <path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"/>
+            <path fill="#FBBC05" d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"/>
+            <path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"/>
+          </svg>
+          Sign in with Google
+        </button>
+        <button class="oauth apple" id="btnOAuthApple" type="button">
+          <svg width="16" height="18" viewBox="0 0 170 170" fill="currentColor" aria-hidden="true">
+            <path d="M150.37 130.25c-2.45 5.66-5.35 10.87-8.71 15.66-4.58 6.53-8.33 11.05-11.22 13.56-4.48 4.12-9.28 6.23-14.42 6.35-3.69 0-8.14-1.05-13.32-3.18-5.19-2.12-9.97-3.17-14.34-3.17-4.58 0-9.49 1.05-14.75 3.17-5.26 2.13-9.5 3.24-12.74 3.35-4.35.13-9.13-1.9-14.34-6.08-3.69-3.03-7.61-7.82-11.77-14.37-5.93-9.29-10.72-19.99-14.38-32.1-3.66-12.11-5.49-23.51-5.49-34.21 0-12.88 3.19-23.48 9.57-31.79 6.38-8.32 14.44-12.63 24.18-12.93 4.75 0 10.31 1.47 16.68 4.4 6.37 2.93 10.46 4.42 12.27 4.47 1.45 0 5.99-1.74 13.63-5.21 7.63-3.47 14.07-4.91 19.32-4.32 14.28 1.15 25.02 6.79 32.22 16.92-12.78 7.75-19.04 18.61-18.78 32.59.25 10.86 4.21 19.89 11.88 27.1 5.29 4.98 11.46 7.82 18.52 8.53-1.48 4.42-3.12 8.69-4.92 12.77zM119.22 31.01c0 8.39-3.07 16.22-9.21 23.48-7.4 8.65-16.36 13.64-26.07 12.86-.13-.99-.2-2.04-.2-3.14 0-8.06 3.5-16.68 9.72-23.73 3.11-3.57 7.06-6.54 11.86-8.92 4.79-2.37 9.33-3.68 13.61-3.93.19 1.15.29 2.28.29 3.38z"/>
+          </svg>
+          Sign in with Apple
+        </button>
+      </div>
+
+      <div class="divider">or sign in with email / browser session</div>
+
+      <div class="tabs">
+        <button class="tab active" data-tab="pw" type="button">Email &amp; Password</button>
+        <button class="tab" data-tab="otp" type="button">Email Code (OTP)</button>
+        <button class="tab" data-tab="cookie" type="button">Browser Cookie</button>
+      </div>
+
+      <div id="tabPw" class="field">
+        <div class="row">
+          <input id="loginEmail" type="email" placeholder="Songscription email" autocomplete="email">
+          <input id="loginPass" type="password" placeholder="Password" autocomplete="current-password">
+          <button class="primary" id="btnLoginPw" type="button">Sign in</button>
+        </div>
+        <div class="hint">Authenticates directly with Songscription (Supabase) to access your private and full-length scores (&gt;30s).</div>
+      </div>
+
+      <div id="tabOtp" class="field" style="display:none">
+        <div class="row">
+          <input id="otpEmail" type="email" placeholder="Songscription email" autocomplete="email">
+          <button class="ghost" id="btnSendOtp" type="button">Send code</button>
+        </div>
+        <div class="row">
+          <input id="otpCode" type="text" placeholder="6-digit code from email" inputmode="numeric" autocomplete="one-time-code">
+          <button class="primary" id="btnVerifyOtp" type="button">Verify &amp; sign in</button>
+        </div>
+        <div class="hint">Works for passwordless email accounts. We request a one-time login code directly from Songscription.</div>
+      </div>
+
+      <div id="tabCookie" class="field" style="display:none">
+        <textarea id="loginCookie" class="tok" placeholder="Paste cookie value sb-idyyvscbgssdnwfqaufc-auth-token (starts with base64-...) or refresh_token"></textarea>
+        <div class="row" style="justify-content:space-between;align-items:center">
+          <div class="hint">Fallback if OAuth redirects to <b>songscription.ai</b>: open DevTools (F12) → Application → Cookies → copy <code>sb-idyyvscbgssdnwfqaufc-auth-token</code>.</div>
+          <button class="primary" id="btnLoginCookie" type="button">Save session</button>
+        </div>
+      </div>
+
+      <div id="authMsg"></div>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="row">
+      <input id="url" type="url" placeholder="https://www.songscription.ai/scores/xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"
+             spellcheck="false">
+      <button class="primary" id="go">Load score</button>
+    </div>
+    <div id="status"></div>
+  </div>
+
+  <div class="card info" id="infoCard">
+    <div class="title" id="sTitle">—</div>
+    <div class="meta" id="sMeta">—</div>
+    <div class="notice" id="cutNotice">⚠️ This transcription was created on <b>Songscription's Free plan</b>, which only transcribes the first ~30 seconds on their servers. The remaining notes do not exist in Songscription's data (full length is available for scores transcribed on a paid plan / trial). You can still download the <b>full original audio</b> as "Original MP3" below.</div>
+    <div class="fmts">
+      <button class="fmt" data-fmt="song-mp3">
+        <div class="icon">🎵</div>
+        <div class="name">Original MP3 <span class="badge">full track</span></div>
+        <div class="desc">Full-length original audio recording directly from the score source.</div>
+      </button>
+      <button class="fmt" data-fmt="midi">
+        <div class="icon">🎹</div>
+        <div class="name">MIDI <span class="badge">100% original</span></div>
+        <div class="desc">Exact raw .mid from Songscription — unchanged, byte for byte.</div>
+      </button>
+      <button class="fmt" data-fmt="mscz">
+        <div class="icon">🎼</div>
+        <div class="name">MSCZ <span class="badge">MuseScore 4</span></div>
+        <div class="desc">Compressed score for MuseScore Studio 4 — grand staff, fingerings, measures.</div>
+      </button>
+      <button class="fmt" data-fmt="mscx">
+        <div class="icon">📝</div>
+        <div class="name">MSCX <span class="badge">MuseScore 4 XML</span></div>
+        <div class="desc">Uncompressed .mscx score for direct opening and editing in MuseScore Studio 4.</div>
+      </button>
+      <button class="fmt" data-fmt="mp3">
+        <div class="icon">🔊</div>
+        <div class="name">Piano MP3 <span class="badge">render</span></div>
+        <div class="desc">Piano playback render of the transcription (MuseScore SoundFont or built-in synth).</div>
+      </button>
+      <button class="fmt" data-fmt="musicxml">
+        <div class="icon">📄</div>
+        <div class="name">MusicXML <span class="badge">universal</span></div>
+        <div class="desc">MusicXML 4.0 exchange format — MuseScore 4, Sibelius, Finale, Dorico.</div>
+      </button>
+    </div>
+  </div>
+
+  <div class="foot">
+    Runs locally on <code>127.0.0.1</code> and only communicates with <code>www.songscription.ai</code> and Songscription's Supabase auth/storage endpoints.
+  </div>
+</div>
+
+<script>
+const $ = s => document.querySelector(s);
+const statusEl = $('#status');
+let cur = null;
+
+function setStatus(html, cls){
+  statusEl.innerHTML = html;
+  statusEl.className = cls || '';
+}
+
+function setAuthMsg(html, cls){
+  const el = $('#authMsg');
+  el.innerHTML = html;
+  el.className = cls || '';
+}
+
+function renderAuth(info){
+  if(info && info.loggedIn){
+    $('#authWho').innerHTML = '✅ Signed in as <b>' + (info.email || 'Songscription account') + '</b>';
+    $('#btnToggleLogin').style.display = 'none';
+    $('#btnLogout').style.display = '';
+    $('#authPanel').classList.remove('open');
+  }else{
+    $('#authWho').textContent = '🔓 Anonymous mode (public / shared scores only)';
+    $('#btnToggleLogin').style.display = '';
+    $('#btnLogout').style.display = 'none';
+  }
+}
+
+async function refreshAuth(){
+  try{
+    const r = await fetch('/api/auth');
+    if(r.ok) renderAuth(await r.json());
+  }catch(_){}
+}
+refreshAuth();
+
+window.addEventListener('message', async (ev)=>{
+  if(ev && ev.data && ev.data.type === 'sg-auth-ok'){
+    await refreshAuth();
+    setAuthMsg('✔ Signed in.', 'okc');
+    if($('#url').value.trim()) load();
+  }
+});
+
+function startOAuth(provider){
+  setAuthMsg('<span class="spin"></span>Opening ' + provider.charAt(0).toUpperCase() + provider.slice(1) + ' sign-in…');
+  const w = window.open('/auth/oauth/' + provider, 'sg_oauth', 'width=520,height=660');
+  if(!w){
+    setAuthMsg('✖ Popup blocked — allow popups for 127.0.0.1 and try again.', 'err');
+    return;
+  }
+  const timer = setInterval(async ()=>{
+    if(w.closed){
+      clearInterval(timer);
+      const r = await fetch('/api/auth');
+      if(r.ok){
+        const info = await r.json();
+        renderAuth(info);
+        if(info.loggedIn){
+          setAuthMsg('✔ Signed in.', 'okc');
+          if($('#url').value.trim()) load();
+        }else{
+          setAuthMsg('If OAuth redirected to songscription.ai instead of returning here, switch to the "Browser Cookie" tab and paste your session cookie.', '');
+        }
+      }
+    }
+  }, 600);
+}
+
+$('#btnOAuthGoogle').addEventListener('click', ()=>startOAuth('google'));
+$('#btnOAuthApple').addEventListener('click', ()=>startOAuth('apple'));
+
+$('#btnToggleLogin').addEventListener('click', ()=>{
+  $('#authPanel').classList.toggle('open');
+  setAuthMsg('');
+});
+
+document.querySelectorAll('.tab').forEach(btn=>{
+  btn.addEventListener('click', ()=>{
+    document.querySelectorAll('.tab').forEach(b=>b.classList.remove('active'));
+    btn.classList.add('active');
+    const t = btn.dataset.tab;
+    $('#tabPw').style.display = t === 'pw' ? '' : 'none';
+    $('#tabOtp').style.display = t === 'otp' ? '' : 'none';
+    $('#tabCookie').style.display = t === 'cookie' ? '' : 'none';
+    setAuthMsg('');
+  });
+});
+
+async function postAuth(url, payload, btn, workingText){
+  btn.disabled = true;
+  setAuthMsg('<span class="spin"></span>' + (workingText || 'Signing in…'));
+  try{
+    const r = await fetch(url, {
+      method:'POST', headers:{'content-type':'application/json'},
+      body: JSON.stringify(payload)
+    });
+    const j = await r.json();
+    if(!r.ok) throw new Error(j.error || ('HTTP '+r.status));
+    return j;
+  }finally{
+    btn.disabled = false;
+  }
+}
+
+async function doLogin(payload, btn){
+  try{
+    const j = await postAuth('/api/auth/login', payload, btn, 'Signing in…');
+    $('#loginPass').value = '';
+    $('#loginCookie').value = '';
+    setAuthMsg('✔ Signed in.', 'okc');
+    renderAuth(j);
+    if($('#url').value.trim()) load();
+  }catch(err){
+    setAuthMsg('✖ ' + err.message, 'err');
+  }
+}
+
+$('#btnLoginPw').addEventListener('click', ()=>doLogin({
+  email: $('#loginEmail').value.trim(),
+  password: $('#loginPass').value
+}, $('#btnLoginPw')));
+$('#loginPass').addEventListener('keydown', e=>{ if(e.key==='Enter') $('#btnLoginPw').click(); });
+
+$('#btnSendOtp').addEventListener('click', async ()=>{
+  try{
+    await postAuth('/api/auth/otp', {email: $('#otpEmail').value.trim()}, $('#btnSendOtp'), 'Sending code…');
+    setAuthMsg('✔ Code sent — check your email and enter the 6-digit code below.', 'okc');
+  }catch(err){
+    setAuthMsg('✖ ' + err.message, 'err');
+  }
+});
+
+$('#btnVerifyOtp').addEventListener('click', async ()=>{
+  try{
+    const j = await postAuth('/api/auth/verify', {
+      email: $('#otpEmail').value.trim(),
+      token: $('#otpCode').value.trim()
+    }, $('#btnVerifyOtp'), 'Verifying code…');
+    $('#otpCode').value = '';
+    setAuthMsg('✔ Signed in.', 'okc');
+    renderAuth(j);
+    if($('#url').value.trim()) load();
+  }catch(err){
+    setAuthMsg('✖ ' + err.message, 'err');
+  }
+});
+
+$('#btnLoginCookie').addEventListener('click', ()=>doLogin({
+  cookie: $('#loginCookie').value.trim()
+}, $('#btnLoginCookie')));
+
+$('#btnLogout').addEventListener('click', async ()=>{
+  const r = await fetch('/api/auth/logout', {method:'POST'});
+  if(r.ok) renderAuth(await r.json());
+  if($('#url').value.trim()) load();
+});
+
+$('#go').addEventListener('click', load);
+$('#url').addEventListener('keydown', e => { if(e.key==='Enter') load(); });
+
+async function load(){
+  const url = $('#url').value.trim();
+  if(!url){ setStatus('Paste a score link first.', 'err'); return; }
+  $('#go').disabled = true;
+  setStatus('<span class="spin"></span>Contacting songscription.ai …');
+  try{
+    const r = await fetch('/api/prepare', {method:'POST', headers:{'content-type':'application/json'},
+                                           body: JSON.stringify({url})});
+    const j = await r.json();
+    if(!r.ok){ throw new Error(j.error || ('HTTP '+r.status)); }
+    cur = j;
+    $('#sTitle').textContent = j.title;
+    const fmt = s => Math.floor(s/60)+':'+String(Math.round(s)%60).padStart(2,'0');
+    const bits = [];
+    if(j.bars) bits.push(j.bars + ' measures');
+    if(j.seconds && j.fullSeconds && j.fullSeconds - j.seconds > 15)
+      bits.push('transcription ' + fmt(j.seconds) + ' of ' + fmt(j.fullSeconds));
+    else if(j.seconds) bits.push('~' + fmt(j.seconds));
+    $('#sMeta').textContent = bits.join(' · ') || 'ready';
+    const isCut = Boolean(j.fullSeconds && j.seconds && j.fullSeconds - j.seconds > 15);
+    $('#cutNotice').classList.toggle('show', isCut);
+    document.getElementById('infoCard').classList.add('loaded');
+    document.getElementById('infoCard').style.display='block';
+    document.querySelectorAll('.fmt').forEach(el=>{
+      const key = el.dataset.fmt.replace('-', '');
+      const ok = j.caps[key];
+      el.classList.toggle('disabled', !ok);
+    });
+    setStatus('✔ Score ready — pick a format below.', 'okc');
+  }catch(err){
+    setStatus('✖ ' + err.message, 'err');
+  }finally{
+    $('#go').disabled = false;
+  }
+}
+
+document.querySelectorAll('.fmt').forEach(el=>{
+  el.addEventListener('click', ()=>{
+    if(!cur || el.classList.contains('disabled')) return;
+    const fmt = el.dataset.fmt;
+    const ext = {'song-mp3':'mp3', mp3:'mp3', midi:'mid', mscz:'mscz', mscx:'mscx', musicxml:'musicxml'}[fmt];
+    setStatus('<span class="spin"></span>Preparing ' + ext.toUpperCase() + ' …');
+    const a = document.createElement('a');
+    a.href = '/download/' + cur.id + '/' + fmt;
+    a.download = cur.title.replace(/[^\w\s()\-\.&]/g,'_') + '.' + ext;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(()=>setStatus('✔ Downloading ' + a.download + '.', 'okc'), 400);
+  });
+});
+</script>
+</body>
+</html>

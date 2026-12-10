@@ -1,0 +1,610 @@
+#!/usr/bin/env python3
+"""
+Songscription Free Downloader - local web app (no paid plan needed).
+
+Flow:
+  1. Paste a songscription.ai/scores/<uuid> link into the UI.
+  2. The app pulls the score's open assets (anonymous API):
+       - transcription.mid   (official transcription MIDI, raw + expressive)
+       - transcription.musicxml (inscript/26 notation JSON)
+  3. Download buttons:
+       - MIDI      -> official .mid, byte-identical passthrough
+       - MusicXML  -> rebuilt notation (accurate, from inscript JSON)
+       - .mscz     -> MuseScore container built from the same notation
+       - MP3       -> rendered from the official MIDI (numpy + lameenc)
+
+Run:  python server.py   then open http://127.0.0.1:8757
+Stdlib only for the server; numpy+lameenc optional (MP3), MuseScore CLI
+optional (verified-converter upgrade path).
+"""
+
+import base64
+import json
+import os
+import re
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+import threading
+import urllib.request
+import urllib.error
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import urlparse, parse_qs, quote
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+
+import inscript_convert as ic  # noqa: E402
+import sgauth  # noqa: E402
+try:
+    import pianosynth  # noqa: E402
+    AUDIO_OK = pianosynth.HAS_AUDIO
+except Exception:
+    AUDIO_OK = False
+
+HOST, PORT = "127.0.0.1", 8757
+SITE = "https://www.songscription.ai"
+UA = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) SongscriptionDL/1.0",
+      "Accept": "*/*"}
+
+# uuid4-shaped ids only, never anything else
+UUID_RE = re.compile(r"scores/([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})")
+
+_store = {}          # uuid -> prepared dict
+_lock = threading.Lock()
+
+
+def http_get(url, timeout=30, binary=False):
+    """GET with the anonymous Supabase session; one automatic re-auth retry."""
+    def _once():
+        req = urllib.request.Request(url, headers={**UA, **sgauth.auth_headers()})
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            data = r.read()
+        return data if binary else data.decode("utf-8", "replace")
+
+    try:
+        return _once()
+    except urllib.error.HTTPError as e:
+        if e.code == 401:
+            sgauth.get_session(force_refresh=True)
+            return _once()
+        raise
+
+
+def score_asset_b64(file_path: str) -> str:
+    """Songscription storage addressing: unpadded base64('audio-files\\n' + file_path)."""
+    return base64.b64encode(("audio-files\n" + file_path).encode()).decode().rstrip("=")
+
+
+def fetch_score_assets(sid: str):
+    """Anonymous pull of the variant manifest, inscript JSON and official MIDI."""
+    variants = json.loads(http_get(f"{SITE}/api/transcription/{sid}/score-variants"))
+    files = variants.get("files", [])
+
+    midi_path = musicxml_path = audio_path = None
+    title = None
+    for f in files:
+        ft = f.get("file_type")
+        if ft == "midi" and not midi_path:
+            midi_path = f["file_path"]
+        elif ft == "musicxml" and not musicxml_path:
+            musicxml_path = f["file_path"]
+            title = f.get("display_name")
+        elif ft == "processed_audio" and not audio_path:
+            audio_path = f["file_path"]
+
+    inscript = None
+    if musicxml_path:
+        tok = quote(score_asset_b64(musicxml_path), safe="")
+        raw = http_get(f"{SITE}/api/score/{tok}")
+        try:
+            inscript = json.loads(raw)
+        except json.JSONDecodeError:
+            raw2 = http_get(f"{SITE}/api/score/{tok}/performance")
+            try:
+                inscript = json.loads(raw2)
+            except json.JSONDecodeError:
+                inscript = None
+
+    midi_bytes = None
+    if midi_path:
+        tok = quote(score_asset_b64(midi_path), safe="")
+        midi_bytes = http_get(f"{SITE}/api/score/{tok}/performance", binary=True)
+        if not midi_bytes.startswith(b"MThd"):
+            midi_bytes = http_get(f"{SITE}/api/score/{tok}", binary=True)
+        if not midi_bytes.startswith(b"MThd"):
+            midi_bytes = None
+
+    # full original audio lives in the same bucket, readable with the anon session
+    orig_audio = None
+    orig_bytes = 0
+    if audio_path:
+        try:
+            s = sgauth.get_session()
+            obj = f"https://supabase.playanything.com/storage/v1/object/audio-files/{audio_path}"
+            req = urllib.request.Request(obj, headers={
+                "apikey": sgauth.ANON_KEY, "authorization": f"Bearer {s['access_token']}",
+                "Range": "bytes=0-2"})
+            with urllib.request.urlopen(req, timeout=60) as r:
+                if r.read(3) == b"ID3":
+                    orig_audio = obj  # streaming URL (server proxies it on download)
+                    cr = r.headers.get("Content-Range", "")
+                    if "/" in cr:
+                        try:
+                            orig_bytes = int(cr.rsplit("/", 1)[1])
+                        except ValueError:
+                            pass
+        except Exception:
+            orig_audio = None
+
+    return {"title": re.sub(r"\s+", " ", title or "Songscription score").strip(), "variants": files,
+            "midi_path": midi_path, "musicxml_path": musicxml_path,
+            "audio_path": audio_path, "inscript": inscript, "midi": midi_bytes,
+            "orig_audio_url": orig_audio, "orig_bytes": orig_bytes}
+
+
+def prepare(sid: str):
+    with _lock:
+        hit = _store.get(sid)
+    if hit:
+        return hit
+    data = fetch_score_assets(sid)
+    data["sid"] = sid
+    model = None
+    if data["inscript"] and isinstance(data["inscript"].get("score"), dict):
+        overrides = (data["inscript"].get("engineSettings") or {}).get("overrides") or {}
+        show_fing = overrides.get("display.fingerings") != "off"
+        model = ic.build_from_score(data["inscript"]["score"], title=data["title"],
+                                    show_fingerings=show_fing)
+    data["model"] = model
+    data["musicxml"] = ic.model_to_musicxml(model) if model else None
+    with _lock:
+        _store[sid] = data
+    return data
+
+
+def find_musescore():
+    """Locate a MuseScore 4/3 CLI binary, if present (preferred .mscz/.mscx converter)."""
+    cands = [
+        r"C:\Program Files\MuseScore 4\bin\MuseScore4.exe",
+        r"C:\Program Files\MuseScore 4\bin\MuseScore4.cmd",
+        r"C:\Program Files\MuseScore 3\bin\MuseScore3.exe",
+    ]
+    for c in cands:
+        if os.path.exists(c):
+            return c
+    for name in ("MuseScore4", "mscore4", "musescore4", "mscore", "musescore"):
+        found = shutil.which(name)
+        if found:
+            return found
+    return None
+
+
+def _musescore_run(exe, args, timeout_s):
+    """Run the MuseScore CLI; True iff it exited cleanly."""
+    try:
+        r = subprocess.run([exe] + args, timeout=timeout_s,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return r.returncode == 0
+    except Exception:
+        return False
+
+
+_cli_ok = None  # tri-state cache: None = untested, True/False = probe result
+
+
+def musescore_cli_available():
+    """Probe via `--score-meta` on a real 4-note MIDI (exit code = healthy CLI)."""
+    global _cli_ok
+    if _cli_ok is None:
+        exe = find_musescore()
+        if not exe:
+            _cli_ok = False
+            return False
+        try:
+            with tempfile.TemporaryDirectory() as td:
+                mid = os.path.join(td, "probe.mid")
+                open(mid, "wb").write(_PROBE_MIDI)
+                _cli_ok = _musescore_run(exe, ["--score-meta", mid], 30)
+        except Exception:
+            _cli_ok = False
+    return _cli_ok
+
+
+# minimal valid single-note SMF (format 0, 1 track, PPQ 480: note C4 on/off)
+def _make_probe_midi():
+    def vlq(v):
+        out = bytearray()
+        while True:
+            b = v & 0x7F
+            v >>= 7
+            if v:
+                out.insert(0, b | 0x80)
+            else:
+                out.insert(0, b)
+                return bytes(out)
+
+    trk = bytearray()
+    trk += vlq(0) + b"\xFF\x51\x03\x07\xA1\x20"       # tempo 120
+    trk += vlq(0) + b"\xC0\x00"                        # program 0
+    trk += vlq(0) + b"\x90\x3C\x64"                    # note on C4
+    trk += vlq(480) + b"\x80\x3C\x00"                  # note off (half second)
+    trk += vlq(0) + b"\xFF\x2F\x00"                    # end of track
+    head = b"MThd" + struct.pack(">IHHH", 6, 0, 1, 480)
+    return head + b"MTrk" + struct.pack(">I", len(trk)) + bytes(trk)
+
+
+_PROBE_MIDI = _make_probe_midi()
+
+
+def _export_via_musescore(musicxml_str: str, stem: str, ext: str):
+    """Native conversion via MuseScore CLI to .mscz or .mscx; returns bytes or None."""
+    if not musescore_cli_available():
+        return None
+    exe = find_musescore()
+    try:
+        with tempfile.TemporaryDirectory() as td:
+            src = os.path.join(td, stem + ".musicxml")
+            dst = os.path.join(td, stem + "." + ext)
+            with open(src, "w", encoding="utf-8") as f:
+                f.write(musicxml_str)
+            ok = _musescore_run(exe, ["-o", dst, src], 120)
+            if ok and os.path.exists(dst) and os.path.getsize(dst) > 500:
+                with open(dst, "rb") as f:
+                    return f.read()
+    except Exception:
+        return None
+    return None
+
+
+def mscz_via_musescore(musicxml_str: str, stem: str):
+    return _export_via_musescore(musicxml_str, stem, "mscz")
+
+
+def mscx_via_musescore(musicxml_str: str, stem: str):
+    return _export_via_musescore(musicxml_str, stem, "mscx")
+
+
+def mp3_via_musescore(midi_bytes: bytes, stem: str):
+    """High-quality render (MuseScore SoundFont) of the transcription MIDI."""
+    if not musescore_cli_available():
+        return None
+    exe = find_musescore()
+    try:
+        with tempfile.TemporaryDirectory() as td:
+            src = os.path.join(td, stem + ".mid")
+            dst = os.path.join(td, stem + ".mp3")
+            with open(src, "wb") as f:
+                f.write(midi_bytes)
+            ok = _musescore_run(exe, ["-o", dst, src], 180)
+            if ok and os.path.exists(dst) and os.path.getsize(dst) > 10000:
+                with open(dst, "rb") as f:
+                    return f.read()
+    except Exception:
+        return None
+    return None
+
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = "SongscriptionDL/1.0"
+
+    def log_message(self, fmt, *args):
+        sys.stderr.write("[%s] %s\n" % (self.address_string(), fmt % args))
+
+    # ------------- helpers -------------
+    def _send(self, code, body, ctype="text/plain; charset=utf-8", extra=None):
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        for k, v in (extra or {}).items():
+            self.send_header(k, v)
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _json(self, obj, code=200):
+        self._send(code, json.dumps(obj).encode("utf-8"), "application/json; charset=utf-8")
+
+    # ------------- routing -------------
+    def do_GET(self):
+        u = urlparse(self.path)
+        parts = [p for p in u.path.split("/") if p]
+
+        if u.path in ("/", "/index.html"):
+            with open(os.path.join(HERE, "index.html"), "rb") as f:
+                self._send(200, f.read(), "text/html; charset=utf-8")
+            return
+
+        if parts[:2] == ["auth", "oauth"] and len(parts) == 3:
+            provider = parts[2].lower()
+            try:
+                redir = f"http://{HOST}:{PORT}/auth/callback"
+                url = sgauth.oauth_url(provider, redir)
+            except ValueError as e:
+                return self._json({"error": str(e)}, 400)
+            self.send_response(302)
+            self.send_header("Location", url)
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            return
+
+        if parts == ["auth", "callback"]:
+            qs = parse_qs(u.query)
+            err = (qs.get("error_description") or qs.get("error") or [""])[0]
+            code = (qs.get("code") or [""])[0]
+            if err:
+                return self._send(400, f"<!doctype html><meta charset=utf-8><body style='font-family:system-ui;background:#0e1116;color:#ff8b8b;padding:24px'><h3>Sign-in error</h3><p>{err}</p></body>".encode(), "text/html; charset=utf-8")
+            if code:
+                try:
+                    sgauth.exchange_pkce(code)
+                    with _lock:
+                        _store.clear()
+                    html = ("<!doctype html><meta charset=utf-8><body style='font-family:system-ui;background:#0e1116;color:#7ee2a8;padding:24px'>"
+                            "<h3>Signed in to Songscription</h3><p>You can close this window.</p>"
+                            "<script>if(window.opener){window.opener.postMessage({type:'sg-auth-ok'},'*');window.close();}else{location.href='/';}</script></body>")
+                    return self._send(200, html.encode(), "text/html; charset=utf-8")
+                except Exception as e:
+                    return self._send(400, f"<!doctype html><meta charset=utf-8><body style='font-family:system-ui;background:#0e1116;color:#ff8b8b;padding:24px'><h3>Sign-in failed</h3><p>{e}</p></body>".encode(), "text/html; charset=utf-8")
+            # Implicit flow (#access_token=...&refresh_token=...)
+            html = (
+                "<!doctype html><meta charset=utf-8><body style='font-family:system-ui;background:#0e1116;color:#e8edf4;padding:24px'>"
+                "<p id=m>Completing sign-in…</p><script>"
+                "(async()=>{"
+                "const p=new URLSearchParams(location.hash.replace(/^#/,''));"
+                "const at=p.get('access_token'),rt=p.get('refresh_token');"
+                "if(!at&&!rt){document.getElementById('m').textContent='No tokens received in callback.';return;}"
+                "const r=await fetch('/api/auth/callback',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({access_token:at||'',refresh_token:rt||''})});"
+                "if(r.ok){if(window.opener){window.opener.postMessage({type:'sg-auth-ok'},'*');window.close();}else{location.href='/';}}"
+                "else{const j=await r.json().catch(()=>({}));document.getElementById('m').textContent='Sign-in failed: '+(j.error||r.status);}"
+                "})();</script></body>"
+            )
+            return self._send(200, html.encode(), "text/html; charset=utf-8")
+
+        if parts[:1] == ["api"]:
+            if parts[1:] == ["health"]:
+                self._json({"ok": True, "audio": AUDIO_OK,
+                            "musescore": bool(find_musescore()),
+                            "auth": sgauth.session_info()})
+                return
+            if parts[1:] == ["auth"]:
+                self._json(sgauth.session_info())
+                return
+            return self._json({"error": "unknown endpoint"}, 404)
+
+        # /download/<uuid>/<fmt>
+        if parts[:1] == ["download"] and len(parts) == 3:
+            sid, fmt = parts[1], parts[2]
+            if not UUID_RE.fullmatch("scores/" + sid):
+                return self._json({"error": "invalid score id"}, 400)
+            try:
+                data = prepare(sid)
+            except urllib.error.HTTPError as e:
+                return self._json({"error": f"Songscription HTTP {e.code} – "
+                                            f"check the link / connection"}, 502)
+            except Exception as e:
+                return self._json({"error": f"prepare failed: {e}"}, 500)
+
+            fname_base = re.sub(r"[^A-Za-z0-9 _\-\.()&]", "_", data["title"])[:80] or "score"
+
+            if fmt == "midi":
+                mb = data.get("midi")
+                if not mb:
+                    return self._json({"error": "MIDI not available for this score"}, 404)
+                return self._send(200, mb, "audio/midi",
+                                  {"Content-Disposition": f'attachment; filename="{fname_base}.mid"'})
+
+            if fmt == "musicxml":
+                if not data.get("musicxml"):
+                    return self._json({"error": "MusicXML not derivable for this score"}, 404)
+                return self._send(200, data["musicxml"].encode("utf-8"),
+                                  "application/vnd.recordare.musicxml+xml",
+                                  {"Content-Disposition": f'attachment; filename="{fname_base}.musicxml"'})
+
+            if fmt == "mscz":
+                if not data.get("model"):
+                    return self._json({"error": "mscz not derivable for this score"}, 404)
+                stem = re.sub(r"[^A-Za-z0-9_\-]", "_", fname_base) or "score"
+                mscz = mscz_via_musescore(data["musicxml"], stem)
+                source = "MuseScore CLI"
+                if mscz is None:
+                    mscz = ic.wrap_mscz(ic.model_to_mscx(data["model"]), inner_name=stem)
+                    source = "built-in writer"
+                return self._send(200, mscz, "application/x-musescore",
+                                  {"Content-Disposition": f'attachment; filename="{fname_base}.mscz"',
+                                   "X-Converted-By": source})
+
+            if fmt == "mscx":
+                if not data.get("model"):
+                    return self._json({"error": "mscx not derivable for this score"}, 404)
+                stem = re.sub(r"[^A-Za-z0-9_\-]", "_", fname_base) or "score"
+                mscx = mscx_via_musescore(data["musicxml"], stem)
+                source = "MuseScore CLI"
+                if mscx is None:
+                    mscx = ic.model_to_mscx(data["model"]).encode("utf-8")
+                    source = "built-in writer"
+                return self._send(200, mscx, "application/xml; charset=utf-8",
+                                  {"Content-Disposition": f'attachment; filename="{fname_base}.mscx"',
+                                   "X-Converted-By": source})
+
+            if fmt == "song-mp3":
+                url = data.get("orig_audio_url")
+                if not url:
+                    return self._json({"error": "Original audio not available for this score"}, 404)
+                try:
+                    s = sgauth.get_session()
+                    req = urllib.request.Request(url, headers={
+                        "apikey": sgauth.ANON_KEY,
+                        "authorization": f"Bearer {s['access_token']}"})
+                    with urllib.request.urlopen(req, timeout=180) as r:
+                        blob = r.read()
+                except urllib.error.HTTPError as e:
+                    if e.code == 401:
+                        sgauth.get_session(force_refresh=True)
+                        return self._json({"error": "Session expired, please try again"}, 503)
+                    return self._json({"error": f"audio fetch HTTP {e.code}"}, 502)
+                return self._send(200, blob, "audio/mpeg",
+                                  {"Content-Disposition": f'attachment; filename="{fname_base} (original).mp3"'})
+
+            if fmt == "mp3":
+                mb = data.get("midi")
+                if not mb:
+                    return self._json({"error": "MP3 needs the MIDI source (unavailable)"}, 404)
+                stem = re.sub(r"[^A-Za-z0-9_\-]", "_", fname_base) or "score"
+                # preferred: MuseScore SoundFont render (much better piano)
+                mp3 = mp3_via_musescore(mb, stem)
+                if mp3:
+                    return self._send(200, mp3, "audio/mpeg",
+                                      {"Content-Disposition": f'attachment; filename="{fname_base}.mp3"',
+                                       "X-Rendered-By": "MuseScore"})
+                if not AUDIO_OK:
+                    return self._json({"error": "MP3 needs MuseScore CLI or numpy+lameenc"}, 500)
+                try:
+                    # align raw-performance timing to the notated score length
+                    scale = 1.0
+                    if data.get("model") is not None:
+                        rq = pianosynth.raw_quarters(mb)
+                        nq = float(data["model"].end) * 4
+                        if rq and nq > 0:
+                            scale = nq / rq
+                    mp3, dur = pianosynth.synth_mp3(mb, bpm_scale=scale)
+                except Exception as e:
+                    return self._json({"error": f"synth failed: {e}"}, 500)
+                return self._send(200, mp3, "audio/mpeg",
+                                  {"Content-Disposition": f'attachment; filename="{fname_base}.mp3"',
+                                   "X-Rendered-By": "builtin-synth"})
+
+            return self._json({"error": "unknown format"}, 400)
+
+        return self._json({"error": "not found"}, 404)
+
+    def do_POST(self):
+        u = urlparse(self.path)
+        if u.path == "/api/auth/login":
+            try:
+                ln = int(self.headers.get("Content-Length", "0"))
+                body = json.loads(self.rfile.read(ln) or b"{}")
+            except Exception:
+                return self._json({"error": "bad request body"}, 400)
+            try:
+                if body.get("cookie"):
+                    info = sgauth.login_cookie(body["cookie"])
+                else:
+                    info = sgauth.login_password(body.get("email", ""), body.get("password", ""))
+            except ValueError as e:
+                return self._json({"error": str(e)}, 401)
+            except Exception as e:
+                return self._json({"error": f"Sign-in failed: {e}"}, 502)
+            with _lock:
+                _store.clear()
+            return self._json(info)
+
+        if u.path == "/api/auth/callback":
+            try:
+                ln = int(self.headers.get("Content-Length", "0"))
+                body = json.loads(self.rfile.read(ln) or b"{}")
+                info = sgauth.login_tokens(body.get("access_token", ""), body.get("refresh_token", ""))
+            except ValueError as e:
+                return self._json({"error": str(e)}, 401)
+            except Exception as e:
+                return self._json({"error": f"OAuth callback failed: {e}"}, 502)
+            with _lock:
+                _store.clear()
+            return self._json(info)
+
+        if u.path == "/api/auth/otp":
+            try:
+                ln = int(self.headers.get("Content-Length", "0"))
+                body = json.loads(self.rfile.read(ln) or b"{}")
+                res = sgauth.send_otp(body.get("email", ""))
+            except ValueError as e:
+                return self._json({"error": str(e)}, 400)
+            except Exception as e:
+                return self._json({"error": f"Failed to send code: {e}"}, 502)
+            return self._json(res)
+
+        if u.path == "/api/auth/verify":
+            try:
+                ln = int(self.headers.get("Content-Length", "0"))
+                body = json.loads(self.rfile.read(ln) or b"{}")
+                info = sgauth.verify_otp(body.get("email", ""), body.get("token", ""))
+            except ValueError as e:
+                return self._json({"error": str(e)}, 401)
+            except Exception as e:
+                return self._json({"error": f"Verification failed: {e}"}, 502)
+            with _lock:
+                _store.clear()
+            return self._json(info)
+
+        if u.path == "/api/auth/logout":
+            info = sgauth.logout()
+            with _lock:
+                _store.clear()
+            return self._json(info)
+
+        if u.path == "/api/prepare":
+            try:
+                ln = int(self.headers.get("Content-Length", "0"))
+                body = json.loads(self.rfile.read(ln) or b"{}")
+            except Exception:
+                return self._json({"error": "bad request body"}, 400)
+            url = (body.get("url") or "").strip()
+            m = UUID_RE.search(url)
+            if not m:
+                return self._json({"error": "Link does not look like songscription.ai/scores/... "
+                                            "(expected a score UUID)."}, 400)
+            sid = m.group(1).lower()
+            try:
+                data = prepare(sid)
+            except urllib.error.HTTPError as e:
+                return self._json({"error": f"Songscription returned HTTP {e.code}"}, 502)
+            except Exception as e:
+                return self._json({"error": f"Download failed: {e}"}, 500)
+
+            model = data.get("model")
+            n_bars = 0
+            notated_secs = None
+            if model is not None:
+                while True:
+                    s, _l = ic._bar_span(model, n_bars)
+                    if s >= model.end:
+                        break
+                    n_bars += 1
+                # notated length from tempo marks (quarter bpm) — the free-plan cut shows here
+                if model.tempos:
+                    bpm = model.tempos[-1][1]
+                    notated_secs = float(model.end) * 4 / bpm * 60 if bpm else None
+            caps = {"midi": bool(data.get("midi")), "musicxml": bool(data.get("musicxml")),
+                    "mscz": model is not None,
+                    "mscx": model is not None,
+                    "mp3": bool(data.get("midi")),
+                    "songmp3": bool(data.get("orig_audio_url"))}
+            # original audio length @192 kbps (their processing bitrate, verified)
+            full_secs = None
+            if data.get("orig_bytes"):
+                full_secs = int(round(data["orig_bytes"] * 8 / 192000))
+            return self._json({
+                "id": sid, "title": data["title"],
+                "hasModel": model is not None,
+                "bars": n_bars if n_bars else None,
+                "seconds": round(notated_secs) if notated_secs else None,
+                "fullSeconds": full_secs,
+                "caps": caps,
+            })
+        return self._json({"error": "unknown endpoint"}, 404)
+
+
+def main():
+    srv = ThreadingHTTPServer((HOST, PORT), Handler)
+    print(f"SongscriptionDL running:  http://{HOST}:{PORT}")
+    print(f"  MP3 engine: {'OK' if AUDIO_OK else 'missing numpy/lameenc (pip install numpy lameenc)'}")
+    print(f"  MuseScore CLI: {find_musescore() or 'not found (own .mscz writer will be used)'}")
+    try:
+        srv.serve_forever()
+    except KeyboardInterrupt:
+        print("bye")
+
+
+if __name__ == "__main__":
+    main()
