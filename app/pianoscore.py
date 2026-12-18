@@ -206,17 +206,18 @@ def _choose_subdivisions(grid, clusters, subs, pen, family_switch=1.2):
                 for fr, qi in q_slots:
                     if qi == s and fr <= 0.84 and (1.0 - fr) * ibi >= 0.08:
                         e += 10.0
+            is_simple = (subs != COMPOUND_SUBS)
             p_extra = 0.0
             if n_ev > 0:
-                if s in TERNARY and subs is SIMPLE_SUBS:
+                if s in TERNARY and is_simple:
                     # A true 8th-triplet has 3 evenly spaced notes on 0, 1/3, 2/3;
                     # a true 16th-sextuplet (s=6) requires >= 5 fast notes in the beat
                     if (s == 3 and not trip_even) or (s == 6 and n_ev < 5):
                         p_extra += 14.0
-                elif s == 4 and subs is SIMPLE_SUBS and not (has_fast_16th or has_pickup_16th):
+                elif s == 4 and is_simple and not (has_fast_16th or has_pickup_16th):
                     # Don't snap a single slightly early/late rubato eighth note onto a 16th grid
                     p_extra += 2.2
-                elif s == 8 and subs is SIMPLE_SUBS and (n_ev < 3 or min_gap > 0.20):
+                elif s == 8 and is_simple and (n_ev < 3 or min_gap > 0.20):
                     p_extra += 8.0
             emit[s] = e + (pen[s] + p_extra if n_ev else pen[s] * 0.05)
         if i == 0:
