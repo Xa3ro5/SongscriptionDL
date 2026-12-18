@@ -209,8 +209,9 @@ def _choose_subdivisions(grid, clusters, subs, pen, family_switch=1.2):
             p_extra = 0.0
             if n_ev > 0:
                 if s in TERNARY and subs is SIMPLE_SUBS:
-                    # A true triplet in simple meter (3/4, 4/4) has 3 evenly spaced notes on 0, 1/3, 2/3
-                    if not trip_even:
+                    # A true 8th-triplet has 3 evenly spaced notes on 0, 1/3, 2/3;
+                    # a true 16th-sextuplet (s=6) requires >= 5 fast notes in the beat
+                    if (s == 3 and not trip_even) or (s == 6 and n_ev < 5):
                         p_extra += 14.0
                 elif s == 4 and subs is SIMPLE_SUBS and not (has_fast_16th or has_pickup_16th):
                     # Don't snap a single slightly early/late rubato eighth note onto a 16th grid
@@ -1052,11 +1053,11 @@ def engrave(data, title="Piano transcription", opts=None):
     for c in clusters:
         c["pos"] = grid.pos(_median([n["on"] for n in c["notes"]]))
 
-    subs, pen = SIMPLE_SUBS, dict(SIMPLE_PEN)
-    if not o["allow_32nd"]:
-        pen[8] = 99.0
-    if not o["allow_triplets"]:
-        pen[3] = pen[6] = 99.0
+    subs = tuple(
+        s for s in SIMPLE_SUBS
+        if (o["allow_32nd"] or s != 8) and (o["allow_triplets"] or s not in TERNARY)
+    )
+    pen = {s: SIMPLE_PEN[s] for s in subs}
     ts_ovr = parse_time_override(o.get("time_sig"))
     path, occ = _choose_subdivisions(grid, clusters, subs, pen)
     tern = sum(1 for s, oc in zip(path, occ) if oc and s in TERNARY)

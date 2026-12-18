@@ -56,6 +56,58 @@ def _free_gpu():
         torch.cuda.empty_cache()
 
 
+def _adaptive_quiet_boost(audio, sr, target_rms_db=-18.0, max_boost_db=12.0):
+    """Slow, transparent upward leveling for quiet piano passages (e.g. -30 dB pp intros
+    or delicate inner voices in high-dynamic-range recordings).
+
+    Uses a 2.0s smooth RMS envelope so hammer transients and local phrase dynamics remain
+    intact while lifting whisper-quiet sections above neural AMT onset thresholds without clipping.
+    """
+    arr = np.asarray(audio, dtype=np.float32)
+    if arr.size < sr:
+        return arr.copy()
+    mono = arr.mean(axis=1) if arr.ndim == 2 else arr
+
+    # Compute 50ms frame RMS, then smooth over 2.0s (40 frames)
+    hop = max(1, int(sr * 0.05))
+    n_frames = max(1, (len(mono) + hop - 1) // hop)
+    pad = n_frames * hop - len(mono)
+    sq = np.pad(mono, (0, pad)) ** 2
+    frame_rms = np.sqrt(np.mean(sq.reshape(n_frames, hop), axis=1) + 1e-12)
+
+    # Smooth envelope with a 41-frame (~2.0s) Hann window
+    win_n = min(41, n_frames if n_frames % 2 == 1 else max(1, n_frames - 1))
+    if win_n >= 3:
+        kern = np.hanning(win_n + 2)[1:-1]
+        kern /= np.sum(kern)
+        env_rms = np.convolve(np.pad(frame_rms, win_n // 2, mode="edge"), kern, mode="valid")[:n_frames]
+    else:
+        env_rms = frame_rms
+
+    env_db = 20.0 * np.log10(np.maximum(env_rms, 1e-6))
+    # Only boost real musical passages (-48 dB .. target_rms_db); leave pure silence untouched
+    need_db = np.clip(target_rms_db - env_db, 0.0, max_boost_db)
+    # Taper boost smoothly to 0 dB for true noise floor below -46 dB
+    gate = np.clip((env_db + 50.0) / 8.0, 0.0, 1.0)
+    gain_frames = (10.0 ** ((need_db * gate) / 20.0)).astype(np.float32)
+
+    # Prevent local peaks from clipping above 0.94
+    frame_pk = np.max(np.abs(np.pad(mono, (0, pad))).reshape(n_frames, hop), axis=1)
+    safe_cap = 0.94 / np.maximum(frame_pk, 1e-4)
+    gain_frames = np.minimum(gain_frames, safe_cap).astype(np.float32)
+
+    # Interpolate smooth per-sample gain curve
+    x_f = np.arange(n_frames, dtype=np.float32) * hop + hop * 0.5
+    x_s = np.arange(len(mono), dtype=np.float32)
+    gain = np.interp(x_s, x_f, gain_frames).astype(np.float32)
+
+    out = arr * (gain[:, None] if arr.ndim == 2 else gain)
+    peak = float(np.max(np.abs(out)) + 1e-9)
+    if peak > 0.98:
+        out = out * (0.97 / peak)
+    return out.astype(np.float32)
+
+
 # ------------------------------------------------------------------ 1. Transkun V2
 
 def run_transkun(piano_audio_44k, device="cuda"):
@@ -74,12 +126,7 @@ def run_transkun(piano_audio_44k, device="cuda"):
     model.eval()
     del ckpt
 
-    peak = float(np.max(np.abs(piano_audio_44k)) + 1e-9)
-    audio = piano_audio_44k.astype(np.float32, copy=True)
-    if 0.01 < peak < 0.45:
-        audio *= min(0.75 / peak, 3.0)
-    elif peak > 0.99:
-        audio *= (0.98 / peak)
+    audio = _adaptive_quiet_boost(piano_audio_44k, 44100)
 
     with torch.inference_mode():
         x = torch.from_numpy(audio).to(device)
@@ -124,12 +171,7 @@ def run_bytedance(piano_mono_16k, device="cuda"):
     finally:
         torch.load = orig_load
 
-    peak = float(np.max(np.abs(piano_mono_16k)) + 1e-9)
-    y = piano_mono_16k.astype(np.float32, copy=True)
-    if 0.01 < peak < 0.45:
-        y *= min(0.75 / peak, 3.0)
-    elif peak > 0.99:
-        y *= (0.98 / peak)
+    y = _adaptive_quiet_boost(piano_mono_16k, 16000)
 
     out = tr.transcribe(y, None)
     del tr
@@ -185,12 +227,7 @@ def run_hft(piano_mono_16k, device="cuda"):
     with open(HFT_CONFIG, "r", encoding="utf-8") as f:
         cfg = json.load(f)
 
-    peak = float(np.max(np.abs(piano_mono_16k)) + 1e-9)
-    y = piano_mono_16k.astype(np.float32, copy=True)
-    if 0.01 < peak < 0.45:
-        y *= min(0.75 / peak, 3.0)
-    elif peak > 0.99:
-        y *= (0.98 / peak)
+    y = _adaptive_quiet_boost(piano_mono_16k, 16000)
 
     with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as tf:
         tmp_wav = tf.name
@@ -333,30 +370,48 @@ def fuse_ensemble(tk_notes, tk_pedals, bd_notes, bd_pedals, bd_frames, hft_notes
                 accepted.append([st, en, pitch, vel, votes])
                 n_2plus += 1
             else:
-                # Single-model detection: accept ONLY if strongly corroborated by continuous frame
-                # probability from another model AND not a tiny quiet ghost/echo or sub-bass hallucination
+                # Single-model detection: recover genuine quiet piano notes (pp/p down to vel 22)
+                # when strongly corroborated by another independent architecture's continuous
+                # frame probability, while still blocking sub-bass ghosts (<= 35) and typos.
                 mname = items[0][3]
                 en = min(ends[0], st + 6.0)
                 vel = vels[0]
                 dur = en - st
-                if pitch <= 35 or dur < 0.08 or vel < 50:
+                if pitch <= 35 or dur < 0.06 or vel < 22:
                     n_single_dropped += 1
                     continue
-                other_prob = 0.0
-                if mname != "bd" and bd_frames is not None:
-                    other_prob = max(other_prob, _frame_prob_at(bd_frames, 100.0, st, min(en, st + 0.14), key_idx))
-                if mname != "hft" and hft_mpe is not None:
-                    other_prob = max(other_prob, _frame_prob_at(hft_mpe, 62.5, st, min(en, st + 0.14), key_idx))
-                # Strict gate: require strong frame confirmation (>= 0.68) from another architecture
-                if other_prob >= 0.68 or (mname in ("tk", "hft") and vel >= 70 and dur >= 0.12 and other_prob >= 0.48):
+                p_bd = _frame_prob_at(bd_frames, 100.0, st, min(en, st + 0.14), key_idx) if (mname != "bd" and bd_frames is not None) else 0.0
+                p_hf = _frame_prob_at(hft_mpe, 62.5, st, min(en, st + 0.14), key_idx) if (mname != "hft" and hft_mpe is not None) else 0.0
+                other_prob = max(p_bd, p_hf)
+                dual_support = (p_bd >= 0.30 and p_hf >= 0.30)
+                if other_prob >= 0.55 or dual_support or (mname in ("tk", "hft") and vel >= 64 and dur >= 0.11 and other_prob >= 0.42):
                     accepted.append([st, en, pitch, int(vel), 1])
                     n_single_kept += 1
                 else:
                     n_single_dropped += 1
 
+        # Suppress reverb / sustain-tail false re-triggers of the exact same pitch:
+        # If a second onset arrives within < 0.17s of the previous onset with no velocity jump
+        # AND the continuous frame probability never dipped below 0.50 between them, merge into 1 note.
+        accepted.sort(key=lambda x: x[0])
+        merged_acc = []
+        for row in accepted:
+            if merged_acc:
+                prev = merged_acc[-1]
+                dt = row[0] - prev[0]
+                if 0.0 < dt < 0.17 and row[3] <= prev[3] + 3 and row[4] <= prev[4]:
+                    mid_t0 = prev[0] + dt * 0.25
+                    mid_t1 = row[0] - dt * 0.15
+                    p_bd_mid = _frame_prob_at(bd_frames, 100.0, mid_t0, max(mid_t0 + 0.02, mid_t1), key_idx) if bd_frames is not None else 0.0
+                    p_hf_mid = _frame_prob_at(hft_mpe, 62.5, mid_t0, max(mid_t0 + 0.02, mid_t1), key_idx) if hft_mpe is not None else 0.0
+                    if max(p_bd_mid, p_hf_mid) >= 0.52 and prev[1] >= row[0] - 0.03:
+                        prev[1] = max(prev[1], row[1])
+                        continue
+            merged_acc.append(row)
+        accepted = merged_acc
+
         # Refine acoustic offsets using continuous 100fps ByteDance + 62.5fps hFT frame curves,
         # capped strictly at the next onset of the same pitch (no same-pitch overlaps!)
-        accepted.sort(key=lambda x: x[0])
         for idx, row in enumerate(accepted):
             st, en, p, vel, _votes = row
             next_st = accepted[idx + 1][0] - 0.005 if idx + 1 < len(accepted) else st + 6.0
