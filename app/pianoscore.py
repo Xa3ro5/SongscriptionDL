@@ -169,18 +169,36 @@ def _choose_subdivisions(grid, clusters, subs, pen, family_switch=1.2):
         frs = sorted(per_beat[i])
         n_ev = len(frs)
         min_gap = min((frs[k + 1] - frs[k] for k in range(n_ev - 1)), default=1.0)
+        next_has_downbeat = (i + 1 < nbeats) and any(f < 0.14 for f in per_beat[i + 1])
         # Count notes that actually sit near ternary positions (1/3 or 2/3, not 0 or 1/2)
         n_trip_hits = sum(1 for fr in frs if min(abs(fr - 1 / 3), abs(fr - 2 / 3)) < 0.09)
         has_fast_16th = (n_ev >= 2 and min_gap < 0.37) or (n_ev >= 3)
+        # In slow tempos (<= 100 BPM), a genuine 16th-note pickup near 3/4 of the beat
+        # (e.g. 0.62..0.84 before a downbeat) must not collapse onto beat 1 of the next bar
+        has_pickup_16th = (ibi >= 0.58) and any(0.62 <= fr <= 0.85 for fr in frs)
 
         emit = {}
         for s in subs:
             e = 0.0
+            q_slots = []
             for fr in frs:
-                q = round(fr * s) / s
+                qi = int(round(fr * s))
+                q = qi / s
                 err = abs(fr - q) * ibi
-                # Slightly gentler error window (34ms) absorbs human piano rubato cleanly
-                e += min((err / 0.034) ** 2, 6.0)
+                # Gentle 34ms window absorbs rubato, with high cap (18.0) so 120ms+ errors
+                # are never tied with 40ms errors
+                e += min((err / 0.034) ** 2, 18.0)
+                q_slots.append((fr, qi))
+            # Strongly penalize collapsing two distinct sequential notes (>= 65ms apart)
+            # onto the exact same quantized grid slot (turns melody into a wrong chord!)
+            for k in range(len(q_slots) - 1):
+                if q_slots[k][1] == q_slots[k + 1][1] and (q_slots[k + 1][0] - q_slots[k][0]) * ibi >= 0.065:
+                    e += 12.0
+            # Strongly penalize snapping a late pickup note (fr <= 0.84) onto the next beat's downbeat
+            if next_has_downbeat:
+                for fr, qi in q_slots:
+                    if qi == s and fr <= 0.84 and (1.0 - fr) * ibi >= 0.08:
+                        e += 10.0
             p_extra = 0.0
             if n_ev > 0:
                 if s in TERNARY and subs is SIMPLE_SUBS:
@@ -188,7 +206,7 @@ def _choose_subdivisions(grid, clusters, subs, pen, family_switch=1.2):
                     # (never 1-2 rubato eighth notes!)
                     if n_ev < 3 or n_trip_hits < 2:
                         p_extra += 14.0
-                elif s == 4 and subs is SIMPLE_SUBS and not has_fast_16th:
+                elif s == 4 and subs is SIMPLE_SUBS and not (has_fast_16th or has_pickup_16th):
                     # Don't snap a single slightly early/late rubato eighth note onto a 16th grid
                     p_extra += 2.2
                 elif s == 8 and subs is SIMPLE_SUBS and (n_ev < 3 or min_gap > 0.20):
@@ -1245,8 +1263,10 @@ def engrave(data, title="Piano transcription", opts=None):
             vis_tempos[bi] = int(round(sec_bpm))
             cur_vis = sec_bpm
         elif bi >= 4 and (sec_end - bi >= 3) and abs(sec_bpm - cur_vis) / cur_vis >= 0.14:
-            # Verify the new tempo is sustained (not a 1-bar ritardando)
-            if all(abs(bar_bpms[x] - cur_vis) / cur_vis >= 0.10 for x in range(bi, min(nbars, bi + 3))):
+            # Wait until this bar has actually arrived near the new section tempo (within 6%)
+            # so a ramp bar (e.g. 72 -> 80 -> 88) glides smoothly before printing the new metronome mark
+            if (abs(bar_bpms[bi] - sec_bpm) / max(sec_bpm, 1.0) <= 0.06 and
+                    all(abs(bar_bpms[x] - cur_vis) / cur_vis >= 0.10 for x in range(bi, min(nbars, bi + 3)))):
                 vis_tempos[bi] = int(round(sec_bpm))
                 cur_vis = sec_bpm
 
@@ -1274,7 +1294,7 @@ def engrave(data, title="Piano transcription", opts=None):
             cur_snd = float(vis_tempos[bi])
             continue
         b_val = smooth_bpms[k]
-        if cur_snd is None or (abs(b_val - cur_snd) / max(cur_snd, 1.0) >= 0.02 and abs(b_val - cur_snd) >= 2.0):
+        if cur_snd is None or (abs(b_val - cur_snd) / max(cur_snd, 1.0) >= 0.03 and abs(b_val - cur_snd) >= 2.0):
             q_bpm = int(round(b_val * (1.5 if compound else 1.0)))
             sound_tempos.append((tick, float(q_bpm)))
             cur_snd = b_val
@@ -1778,7 +1798,8 @@ def _write_musicxml(title, staves, eng, nbars, fifths, mode, table,
                     w.write(f'      <forward><duration>{t - cur}</duration></forward>\n')
                     cur = t
                 if kind == "snd":
-                    w.write(f'      <sound tempo="{int(round(val))}"/>\n')
+                    w.write('      <direction><direction-type><words/></direction-type>'
+                            f'<staff>1</staff><sound tempo="{int(round(val))}"/></direction>\n')
                 elif kind == "tword":
                     w.write('      <direction placement="above"><direction-type>'
                             f'<words font-style="italic">{val}</words></direction-type><staff>1</staff></direction>\n')
