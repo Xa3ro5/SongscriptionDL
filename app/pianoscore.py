@@ -171,7 +171,14 @@ def _choose_subdivisions(grid, clusters, subs, pen, family_switch=1.2):
         min_gap = min((frs[k + 1] - frs[k] for k in range(n_ev - 1)), default=1.0)
         next_has_downbeat = (i + 1 < nbeats) and any(f < 0.14 for f in per_beat[i + 1])
         # Count notes that actually sit near ternary positions (1/3 or 2/3, not 0 or 1/2)
-        n_trip_hits = sum(1 for fr in frs if min(abs(fr - 1 / 3), abs(fr - 2 / 3)) < 0.09)
+        n_trip_hits = sum(1 for fr in frs if min(abs(fr - 1 / 3), abs(fr - 2 / 3)) < 0.075)
+        # A genuine triplet in simple meter has 3 evenly spaced intervals (not rubato 8th + 16th)
+        trip_even = False
+        if n_ev >= 3 and n_trip_hits >= 2:
+            gaps_t = [frs[k + 1] - frs[k] for k in range(n_ev - 1)] + [1.0 - frs[-1] + frs[0]]
+            min_gt = min(gaps_t)
+            max_gt = max(gaps_t)
+            trip_even = (min_gt > 0.18) and (max_gt / max(min_gt, 1e-6) <= 1.38)
         has_fast_16th = (n_ev >= 2 and min_gap < 0.37) or (n_ev >= 3)
         # In slow tempos (<= 100 BPM), a genuine 16th-note pickup near 3/4 of the beat
         # (e.g. 0.62..0.84 before a downbeat) must not collapse onto beat 1 of the next bar
@@ -202,9 +209,8 @@ def _choose_subdivisions(grid, clusters, subs, pen, family_switch=1.2):
             p_extra = 0.0
             if n_ev > 0:
                 if s in TERNARY and subs is SIMPLE_SUBS:
-                    # A true triplet in simple meter (3/4, 4/4) has 3 notes landing on 0, 1/3, 2/3
-                    # (never 1-2 rubato eighth notes!)
-                    if n_ev < 3 or n_trip_hits < 2:
+                    # A true triplet in simple meter (3/4, 4/4) has 3 evenly spaced notes on 0, 1/3, 2/3
+                    if not trip_even:
                         p_extra += 14.0
                 elif s == 4 and subs is SIMPLE_SUBS and not (has_fast_16th or has_pickup_16th):
                     # Don't snap a single slightly early/late rubato eighth note onto a 16th grid
@@ -624,12 +630,15 @@ def enforce_playability(notes):
                 for n in grp:
                     n["arpeggio"] = n.get("arpeggio") or "up"
 
-        # Mark genuine rolled chords (3+ notes spread > 32ms, or any 2+ note chord spanning >= 13st)
+        # Mark genuine rolled chords (any 2+ note chord spanning >= 13st, or 3+ note monotone roll >= 48ms)
         if len(grp) >= 2:
             raw_ons = [n["on"] for n in grp]
             spread = max(raw_ons) - min(raw_ons)
             span = grp[-1]["pitch"] - grp[0]["pitch"]
-            if span >= 13 or (len(grp) >= 3 and spread >= 0.032):
+            is_mono_roll = (len(grp) >= 3 and spread >= 0.048 and
+                            (all(grp[i]["on"] <= grp[i + 1]["on"] + 0.008 for i in range(len(grp) - 1)) or
+                             all(grp[i]["on"] >= grp[i + 1]["on"] - 0.008 for i in range(len(grp) - 1))))
+            if span >= 13 or is_mono_roll:
                 first_p = min(grp, key=lambda n: n["on"])["pitch"]
                 last_p = max(grp, key=lambda n: n["on"])["pitch"]
                 arp_dir = "down" if first_p > last_p + 4 else "up"
@@ -1212,9 +1221,10 @@ def engrave(data, title="Piano transcription", opts=None):
                 tuplet_beats.add(i + grid.shift - (first_bar * num if first_bar > 0 else 0))
 
     # Smooth beat-level tempo map:
-    # 1. Clamp isolated single-beat jitter (> +/- 25% from local 5-beat median)
-    # 2. Apply a 5-beat Gaussian smoothing kernel [0.12, 0.23, 0.30, 0.23, 0.12]
-    #    so rubato, ritardandos, and accelerandos glide continuously without stair-stepped jumps.
+    # 1. Clamp extreme single-beat outliers (-35% .. +25% from local 5-beat median) so
+    #    expressive cadence ritardandos (down to 0.65x) are preserved while spikes are blocked.
+    # 2. Apply a 3-beat adaptive smoother [0.18, 0.64, 0.18] (tightening to [0.10, 0.80, 0.10]
+    #    on genuine >12% cadence ritardandos) so tempo glides smoothly without erasing real slowdowns.
     total_beats = max(nbars * num, 1)
     raw_beat_bpms = []
     for k in range(total_beats):
@@ -1226,18 +1236,19 @@ def engrave(data, title="Piano transcription", opts=None):
     for k in range(total_beats):
         w = raw_beat_bpms[max(0, k - 2):min(total_beats, k + 3)]
         loc = _median(w, raw_beat_bpms[k])
-        clamped_bpms.append(max(loc * 0.75, min(loc * 1.25, raw_beat_bpms[k])))
+        clamped_bpms.append(max(loc * 0.65, min(loc * 1.25, raw_beat_bpms[k])))
 
-    kern = (0.12, 0.23, 0.30, 0.23, 0.12)
     smooth_bpms = []
     for k in range(total_beats):
-        acc = 0.0
-        wsum = 0.0
-        for dk, kw in enumerate(kern, -2):
-            idx_k = min(max(k + dk, 0), total_beats - 1)
-            acc += clamped_bpms[idx_k] * kw
-            wsum += kw
-        smooth_bpms.append(acc / wsum)
+        p_val = clamped_bpms[max(0, k - 1)]
+        c_val = clamped_bpms[k]
+        n_val = clamped_bpms[min(total_beats - 1, k + 1)]
+        nb_avg = 0.5 * (p_val + n_val)
+        if nb_avg > 0 and (nb_avg - c_val) / nb_avg >= 0.12:
+            # Preserve expressive cadence ritardando while keeping edges smooth
+            smooth_bpms.append(0.10 * p_val + 0.80 * c_val + 0.10 * n_val)
+        else:
+            smooth_bpms.append(0.18 * p_val + 0.64 * c_val + 0.18 * n_val)
 
     def bpm_at_bar(bi):
         s0 = bi * num
