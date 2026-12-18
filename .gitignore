@@ -6,10 +6,15 @@ __pycache__/
 .venv/
 venv/
 env/
+app/.engine/
+app/.models/
+app/.engine_jobs/
 
 # Runtime & Auth Session (never commit personal tokens)
 app/session.json
 app/session.json.tmp
+app/yt_cookies.txt
+app/yt_config.json
 *.tmp
 *.log
 

@@ -18,12 +18,12 @@
   .sub{color:var(--mut);margin-bottom:28px}
   .card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:20px;margin-bottom:18px}
   .row{display:flex;gap:10px;flex-wrap:wrap}
-  input[type=url],input[type=email],input[type=password],input[type=text],textarea.tok{
+  input[type=url],input[type=email],input[type=password],input[type=text],textarea.tok,select.tok{
     background:#10141b;border:1px solid var(--line);border-radius:10px;color:var(--tx);
     padding:11px 14px;font-size:14.5px;outline:none;font-family:inherit}
   input[type=url]{flex:1;min-width:240px;font-size:15px}
-  input[type=email],input[type=password],input[type=text]{flex:1;min-width:180px}
-  input:focus,textarea.tok:focus{border-color:var(--acc)}
+  input[type=email],input[type=password],input[type=text],select.tok{flex:1;min-width:180px}
+  input:focus,textarea.tok:focus,select.tok:focus{border-color:var(--acc)}
   textarea.tok{width:100%;min-height:68px;resize:vertical;font-family:ui-monospace,Consolas,monospace;font-size:12px}
   button.primary{background:linear-gradient(180deg,#3ea6e8,#2b8ecd);border:none;color:#06121c;font-weight:700;
                  border-radius:10px;padding:11px 20px;cursor:pointer;font-size:14.5px;white-space:nowrap}
@@ -53,7 +53,7 @@
   .tab.active{background:#233246;border-color:var(--acc);color:var(--acc);font-weight:600}
   .field{display:flex;flex-direction:column;gap:8px}
   .hint{color:var(--mut);font-size:12.5px;line-height:1.45}
-  #authMsg{margin-top:8px;font-size:13px;min-height:18px}
+  #authMsg,#ytAuthMsg{margin-top:8px;font-size:13px;min-height:18px}
   #status{margin-top:10px;color:var(--mut);min-height:22px}
   .err{color:var(--err)!important}
   .okc{color:var(--ok)!important}
@@ -118,20 +118,75 @@
   .job-card.show{display:block}
   .bar-wrap{height:9px;background:#10141b;border:1px solid var(--line);border-radius:99px;overflow:hidden;margin:10px 0 12px}
   .bar-fill{height:100%;width:0;background:linear-gradient(90deg,#2b8ecd,#59c2ff,#7ee2a8);transition:width .35s ease}
+  details.adv{margin-top:4px;background:#10141b;border:1px solid var(--line);border-radius:10px;padding:10px 12px}
+  details.adv summary{cursor:pointer;font-size:13px;font-weight:600;color:var(--mut);user-select:none}
+  details.adv[open] summary{margin-bottom:10px;color:var(--tx)}
 </style>
 </head>
 <body>
 <div class="wrap">
-  <h1>🎧 Songscription <span class="logo">Downloader</span></h1>
-  <div class="sub">Paste a <b>YouTube / Instagram / TikTok</b> music link to transcribe &amp; stitch the full song automatically, or paste a <b>songscription.ai</b> score link to download MIDI, MSCZ, MSCX, MusicXML, and MP3.</div>
+  <h1>🎧 Songscription <span class="logo">Downloader</span> <span class="badge" id="engineBadge" style="display:none">Local GPU</span></h1>
+  <div class="sub">Paste a link from <b>YouTube, Spotify, SoundCloud, TikTok, Instagram</b> (or upload an audio file) to get 1:1 piano sheet music &amp; MIDI, or load any <b>songscription.ai</b> score.</div>
 
   <div class="card">
     <div class="authbar">
-      <div class="who" id="authWho">🔓 Anonymous mode (public / shared scores only)</div>
-      <div style="display:flex;gap:8px">
-        <button class="ghost" id="btnToggleLogin">Sign in to Songscription</button>
-        <button class="ghost" id="btnLogout" style="display:none">Sign out</button>
+      <div class="who">
+        <div>🆓 <b>Local Piano AI: 100% Free Forever</b> · runs on your PC, no paid account needed</div>
+        <div style="font-size:12.5px;margin-top:3px">
+          <span id="ytWho">🔓 YouTube: Not connected (optional — only needed if YouTube asks for bot-check)</span>
+          <span id="authWho" style="margin-left:10px;display:none"></span>
+        </div>
       </div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap">
+        <button class="ghost" id="btnToggleYt" type="button">📺 YouTube Sign-In</button>
+        <button class="ghost" id="btnToggleLogin" type="button" style="opacity:.8">Songscription (optional)</button>
+        <button class="ghost" id="btnLogout" type="button" style="display:none">Sign out SG</button>
+      </div>
+    </div>
+
+    <div class="authpanel" id="ytAuthPanel">
+      <div class="hint" style="margin-bottom:10px">
+        YouTube sometimes asks to confirm you're not a bot when fetching audio. Connect your own <b>free YouTube session</b> below (stored <b>only locally on your PC</b>, never uploaded anywhere), or skip sign-in completely and use <b>📁 Upload Audio</b>.
+      </div>
+      <div class="tabs">
+        <button class="tab active" data-yttab="file" type="button">cookies.txt (Recommended)</button>
+        <button class="tab" data-yttab="browser" type="button">Read from Browser</button>
+      </div>
+
+      <div id="ytTabFile" class="field">
+        <div class="row" style="align-items:center">
+          <button class="ghost" id="btnPickYtCookies" type="button">📁 Choose cookies.txt</button>
+          <input id="ytCookieFile" type="file" accept=".txt,text/plain" style="display:none">
+          <a class="ghost" href="https://www.youtube.com" target="_blank" rel="noopener" style="text-decoration:none;display:inline-flex;align-items:center;padding:7px 14px;border-radius:9px;border:1px solid var(--line);background:var(--card2);color:var(--tx);font-size:13.5px">↗ Open YouTube</a>
+          <span class="hint" id="ytFileLabel">No file chosen</span>
+        </div>
+        <textarea id="ytCookiesText" class="tok" placeholder="Paste Netscape cookies.txt contents here, or click 'Choose cookies.txt' above…"></textarea>
+        <div class="row" style="justify-content:space-between;align-items:center">
+          <div class="hint">1. Sign in to <b>youtube.com</b> with any free Google account. 2. Export with the free <b>Get cookies.txt LOCALLY</b> browser extension. 3. Load or paste here and click <b>Save &amp; Test</b>.</div>
+          <div style="display:flex;gap:8px">
+            <button class="ghost" id="btnYtClear" type="button" style="display:none">Disconnect</button>
+            <button class="primary" id="btnYtSaveFile" type="button">Save &amp; Test YouTube</button>
+          </div>
+        </div>
+      </div>
+
+      <div id="ytTabBrowser" class="field" style="display:none">
+        <div class="row" style="align-items:center">
+          <select id="ytBrowser" class="tok">
+            <option value="edge">Microsoft Edge</option>
+            <option value="chrome">Google Chrome</option>
+            <option value="firefox">Mozilla Firefox</option>
+            <option value="brave">Brave</option>
+            <option value="opera">Opera</option>
+            <option value="vivaldi">Vivaldi</option>
+          </select>
+          <button class="primary" id="btnYtSaveBrowser" type="button">Connect &amp; Test</button>
+          <button class="ghost" id="btnYtClear2" type="button" style="display:none">Disconnect</button>
+        </div>
+        <div class="hint">Reads your signed-in YouTube cookies directly from your local browser profile. <b>Note:</b> On Windows, Edge/Chrome lock/encrypt cookies while running — if testing fails, use the <b>cookies.txt</b> tab (works 100% reliably).</div>
+      </div>
+
+      <div id="ytAuthMsg"></div>
     </div>
 
     <div class="authpanel" id="authPanel">
@@ -196,9 +251,11 @@
 
   <div class="card">
     <div class="row">
-      <input id="url" type="url" placeholder="Paste YouTube / Instagram / TikTok link, or songscription.ai/scores/..."
+      <input id="url" type="url" placeholder="Paste YouTube, Spotify, SoundCloud, TikTok, Instagram, any music URL, or songscription.ai/scores/..."
              spellcheck="false">
       <button class="primary" id="go">Analyze / Load</button>
+      <button class="ghost" id="btnUpload" type="button" title="Transcribe a local MP3/WAV/FLAC/M4A/MP4 file">📁 Upload Audio</button>
+      <input id="fileInput" type="file" accept="audio/*,video/*" style="display:none">
     </div>
     <div id="status"></div>
   </div>
@@ -221,8 +278,8 @@
     <div class="modal">
       <div class="modal-head">
         <div>
-          <h2 id="cfgHeading">🎼 Songscription Transcription Settings</h2>
-          <div class="hint">Choose instrument &amp; musical settings — the full song will be split dynamically for your tier and stitched seamlessly.</div>
+          <h2 id="cfgHeading">🎹 Transcription Settings</h2>
+          <div class="hint" id="cfgSubHint">Choose clean 1:1 local piano, or Songscription for other instruments &amp; covers.</div>
         </div>
         <button class="ghost" id="btnCloseSettings" type="button">✕</button>
       </div>
@@ -234,11 +291,121 @@
           <div class="track-sub">
             <span id="cfgPlatform">YouTube</span>
             <span id="cfgDuration">—</span>
-            <span class="pill" id="cfgTier">Tier: —</span>
+            <span class="pill" id="cfgTier">Ready</span>
           </div>
         </div>
       </div>
 
+      <div class="fg full" style="margin-bottom:14px">
+        <label for="cfgEngine">What to transcribe</label>
+        <select id="cfgEngine">
+          <option value="local">🎹 Piano only — Local AI (1:1 accuracy, removes vocals/drums/other instruments)</option>
+          <option value="songscription">🎸 Other instruments or Covers — Songscription Cloud (guitar, bass, drums, vocals, violin…)</option>
+        </select>
+      </div>
+
+      <div id="localEngineBox">
+        <div class="seg-box" style="margin-bottom:14px">
+          <div class="seg-head">
+            <span id="cfgLocalSummary">Piano only · Runs locally on your PC</span>
+            <span style="color:var(--ok)">No length limit</span>
+          </div>
+          <div class="hint" id="cfgLocalNote">Detects other instruments and strips them out automatically, leaving only clean 1:1 piano notes, accurate durations, and sheet music.</div>
+        </div>
+
+        <div class="form-grid">
+          <div class="fg">
+            <label for="cfgQuality">Quality &amp; Speed</label>
+            <select id="cfgQuality">
+              <option value="max">Best 1:1 accuracy (~2 min)</option>
+              <option value="fast">Fast preview (~45 s)</option>
+            </select>
+          </div>
+          <div class="fg">
+            <label for="cfgStemMode">Source Audio</label>
+            <select id="cfgStemMode">
+              <option value="auto">Auto (strip band/vocals if present)</option>
+              <option value="isolate">Full song — isolate piano only</option>
+              <option value="solo">Solo piano recording (fastest)</option>
+            </select>
+          </div>
+          <div class="fg">
+            <label for="cfgLocalTimeSig">Time Signature</label>
+            <select id="cfgLocalTimeSig">
+              <option value="auto">Auto</option>
+              <option value="4/4">4/4</option>
+              <option value="3/4">3/4</option>
+              <option value="6/8">6/8</option>
+              <option value="2/4">2/4</option>
+              <option value="12/8">12/8</option>
+              <option value="5/4">5/4</option>
+              <option value="7/8">7/8</option>
+            </select>
+          </div>
+          <div class="fg">
+            <label for="cfgLocalKeySig">Key</label>
+            <select id="cfgLocalKeySig">
+              <option value="auto">Auto</option>
+              <option value="C major">C Major</option>
+              <option value="A minor">A Minor</option>
+              <option value="G major">G Major</option>
+              <option value="E minor">E Minor</option>
+              <option value="D major">D Major</option>
+              <option value="B minor">B Minor</option>
+              <option value="A major">A Major</option>
+              <option value="F# minor">F# Minor</option>
+              <option value="E major">E Major</option>
+              <option value="C# minor">C# Minor</option>
+              <option value="B major">B Major</option>
+              <option value="F major">F Major</option>
+              <option value="D minor">D Minor</option>
+              <option value="Bb major">Bb Major</option>
+              <option value="G minor">G Minor</option>
+              <option value="Eb major">Eb Major</option>
+              <option value="C minor">C Minor</option>
+              <option value="Ab major">Ab Major</option>
+              <option value="F minor">F Minor</option>
+              <option value="Db major">Db Major</option>
+              <option value="Bb minor">Bb Minor</option>
+              <option value="Gb major">Gb Major</option>
+            </select>
+          </div>
+        </div>
+
+        <details class="adv">
+          <summary>Advanced notation options</summary>
+          <div class="form-grid" style="margin-bottom:0">
+            <div class="fg full">
+              <label for="cfgBleedFilter">Background Noise / Bleed Filter</label>
+              <select id="cfgBleedFilter">
+                <option value="auto">Balanced (recommended)</option>
+                <option value="strict">Strict (for loud/busy mixes)</option>
+                <option value="off">Off</option>
+              </select>
+            </div>
+            <div class="fg full">
+              <label class="chk-row">
+                <input type="checkbox" id="cfgAllowTriplets" checked>
+                Allow triplets &amp; 6/8 feel
+              </label>
+            </div>
+            <div class="fg full">
+              <label class="chk-row">
+                <input type="checkbox" id="cfgAllow32nd">
+                Allow 32nd notes (for very fast classical runs)
+              </label>
+            </div>
+            <div class="fg full">
+              <label class="chk-row">
+                <input type="checkbox" id="cfgPedalClean" checked>
+                Keep arpeggio sheet music clean (rely on Ped. markings)
+              </label>
+            </div>
+          </div>
+        </details>
+      </div>
+
+      <div id="sgEngineBox" style="display:none">
       <div class="seg-box">
         <div class="seg-head">
           <span id="cfgSegSummary">Dynamic chunk plan</span>
@@ -315,10 +482,11 @@
           </label>
         </div>
       </div>
+      </div>
 
       <div class="modal-foot">
         <button class="ghost" id="btnCancelSettings" type="button">Cancel</button>
-        <button class="primary" id="btnStartConvert" type="button">Save &amp; Convert Full Song</button>
+        <button class="primary" id="btnStartConvert" type="button">Start Piano Transcription</button>
       </div>
     </div>
   </div>
@@ -326,43 +494,54 @@
   <div class="card info" id="infoCard">
     <div class="title" id="sTitle">—</div>
     <div class="meta" id="sMeta">—</div>
+    <div class="seg-chips" id="sInstruments" style="margin-bottom:14px;display:none"></div>
     <div class="notice" id="cutNotice">⚠️ This transcription was created on <b>Songscription's Free plan</b>, which only transcribes the first ~30 seconds on their servers. The remaining notes do not exist in Songscription's data (full length is available for scores transcribed on a paid plan / trial). You can still download the <b>full original audio</b> as "Original MP3" below.</div>
     <div class="fmts">
-      <button class="fmt" data-fmt="song-mp3">
-        <div class="icon">🎵</div>
-        <div class="name">Original MP3 <span class="badge">full track</span></div>
-        <div class="desc">Full-length original audio recording directly from the score source.</div>
-      </button>
       <button class="fmt" data-fmt="midi">
         <div class="icon">🎹</div>
-        <div class="name">MIDI <span class="badge">100% original</span></div>
-        <div class="desc">Exact raw .mid from Songscription — unchanged, byte for byte.</div>
+        <div class="name">MIDI <span class="badge">1:1</span></div>
+        <div class="desc">Exact original timing, dynamics &amp; pedal (best for DAW / Synthesia).</div>
+      </button>
+      <button class="fmt" data-fmt="score-midi" id="fmtScoreMidi" style="display:none">
+        <div class="icon">📏</div>
+        <div class="name">Sheet MIDI <span class="badge">RH / LH</span></div>
+        <div class="desc">Beat-aligned MIDI split into Right &amp; Left hand tracks.</div>
       </button>
       <button class="fmt" data-fmt="mscz">
         <div class="icon">🎼</div>
         <div class="name">MSCZ <span class="badge">MuseScore 4</span></div>
-        <div class="desc">Compressed score for MuseScore Studio 4 — grand staff, fingerings, measures.</div>
+        <div class="desc">Sheet music file for MuseScore Studio 4.</div>
       </button>
       <button class="fmt" data-fmt="mscx">
         <div class="icon">📝</div>
-        <div class="name">MSCX <span class="badge">MuseScore 4 XML</span></div>
-        <div class="desc">Uncompressed .mscx score for direct opening and editing in MuseScore Studio 4.</div>
-      </button>
-      <button class="fmt" data-fmt="mp3">
-        <div class="icon">🔊</div>
-        <div class="name">Piano MP3 <span class="badge">render</span></div>
-        <div class="desc">Piano playback render of the transcription (MuseScore SoundFont or built-in synth).</div>
+        <div class="name">MSCX <span class="badge">MuseScore XML</span></div>
+        <div class="desc">Uncompressed MuseScore 4 file for direct editing.</div>
       </button>
       <button class="fmt" data-fmt="musicxml">
         <div class="icon">📄</div>
         <div class="name">MusicXML <span class="badge">universal</span></div>
-        <div class="desc">MusicXML 4.0 exchange format — MuseScore 4, Sibelius, Finale, Dorico.</div>
+        <div class="desc">Universal sheet music (MuseScore, Sibelius, Finale, Dorico).</div>
+      </button>
+      <button class="fmt" data-fmt="mp3">
+        <div class="icon">🔊</div>
+        <div class="name">Piano MP3 <span class="badge">preview</span></div>
+        <div class="desc">Listen to the transcribed piano playback.</div>
+      </button>
+      <button class="fmt" data-fmt="piano-stem" id="fmtPianoStem" style="display:none">
+        <div class="icon">🎛️</div>
+        <div class="name">Isolated Piano <span class="badge">MP3</span></div>
+        <div class="desc">Extracted piano audio with vocals, drums &amp; other instruments removed.</div>
+      </button>
+      <button class="fmt" data-fmt="song-mp3">
+        <div class="icon">🎵</div>
+        <div class="name">Original MP3 <span class="badge">full track</span></div>
+        <div class="desc">Original full song audio.</div>
       </button>
     </div>
   </div>
 
   <div class="foot">
-    Runs locally on <code>127.0.0.1</code> and only communicates with <code>www.songscription.ai</code> and Songscription's Supabase auth/storage endpoints.
+    100% free &amp; local on <code>127.0.0.1</code>. Local AI piano transcription runs on your own GPU/CPU — optional YouTube cookies stay strictly on your PC.
   </div>
 </div>
 
@@ -382,14 +561,158 @@ function setAuthMsg(html, cls){
   el.className = cls || '';
 }
 
+function setYtAuthMsg(html, cls){
+  const el = $('#ytAuthMsg');
+  el.innerHTML = html;
+  el.className = cls || '';
+}
+
+function isYtBotError(msg){
+  return /sign in to confirm|not a bot|cookies-from-browser|use --cookies/i.test(String(msg || ''));
+}
+
+function openYtAuthPrompt(detail){
+  $('#authPanel').classList.remove('open');
+  $('#ytAuthPanel').classList.add('open');
+  setYtAuthMsg(
+    '⚠️ YouTube asked to confirm you are not a bot. Connect your free YouTube cookies below (100% free &amp; local), or click <b>📁 Upload Audio</b> to transcribe a local file with zero sign-in.',
+    'err'
+  );
+  $('#ytAuthPanel').scrollIntoView({behavior:'smooth', block:'nearest'});
+}
+
+function renderYtAuth(info){
+  const connected = Boolean(info && info.connected);
+  if(connected){
+    const via = info.mode === 'browser'
+      ? ('Browser: ' + (info.browser || 'auto'))
+      : ('cookies.txt · ' + (info.cookieCount || 0) + ' cookies');
+    $('#ytWho').innerHTML = '✅ <b>YouTube connected</b> (' + via + ')';
+    $('#btnToggleYt').textContent = '📺 YouTube: Connected';
+    $('#btnYtClear').style.display = '';
+    $('#btnYtClear2').style.display = '';
+    if(info.browser) $('#ytBrowser').value = info.browser;
+  }else{
+    $('#ytWho').textContent = '🔓 YouTube: Not connected (optional — only needed if YouTube asks for bot-check)';
+    $('#btnToggleYt').textContent = '📺 YouTube Sign-In';
+    $('#btnYtClear').style.display = 'none';
+    $('#btnYtClear2').style.display = 'none';
+  }
+}
+
+async function refreshYtAuth(){
+  try{
+    const r = await fetch('/api/yt-auth');
+    if(r.ok) renderYtAuth(await r.json());
+  }catch(_){}
+}
+refreshYtAuth();
+
+$('#btnToggleYt').addEventListener('click', ()=>{
+  $('#authPanel').classList.remove('open');
+  $('#ytAuthPanel').classList.toggle('open');
+  setYtAuthMsg('');
+});
+
+document.querySelectorAll('#ytAuthPanel .tab').forEach(btn=>{
+  btn.addEventListener('click', ()=>{
+    document.querySelectorAll('#ytAuthPanel .tab').forEach(b=>b.classList.remove('active'));
+    btn.classList.add('active');
+    const t = btn.dataset.yttab;
+    $('#ytTabFile').style.display = t === 'file' ? '' : 'none';
+    $('#ytTabBrowser').style.display = t === 'browser' ? '' : 'none';
+    setYtAuthMsg('');
+  });
+});
+
+$('#btnPickYtCookies').addEventListener('click', ()=>{
+  $('#ytCookieFile').value = '';
+  $('#ytCookieFile').click();
+});
+
+$('#ytCookieFile').addEventListener('change', async ()=>{
+  const f = $('#ytCookieFile').files && $('#ytCookieFile').files[0];
+  if(!f) return;
+  try{
+    const txt = await f.text();
+    $('#ytCookiesText').value = txt;
+    $('#ytFileLabel').textContent = 'Loaded: ' + f.name + ' (' + txt.split(/\r?\n/).filter(l=>l.trim() && !l.trim().startsWith('#')).length + ' entries)';
+    setYtAuthMsg('File loaded — click "Save & Test YouTube" to verify.', '');
+  }catch(e){
+    setYtAuthMsg('✖ Could not read file: ' + e.message, 'err');
+  }
+});
+
+async function saveAndTestYt(payload, btn){
+  btn.disabled = true;
+  setYtAuthMsg('<span class="spin"></span>Saving locally &amp; testing YouTube access…');
+  try{
+    const r = await fetch('/api/yt-auth', {
+      method:'POST', headers:{'content-type':'application/json'},
+      body: JSON.stringify(payload)
+    });
+    const info = await r.json();
+    if(!r.ok) throw new Error(info.error || ('HTTP ' + r.status));
+    renderYtAuth(info);
+
+    const curUrl = $('#url').value.trim();
+    const testUrl = /youtube\.com|youtu\.be/i.test(curUrl) ? curUrl : '';
+    const tr = await fetch('/api/yt-auth/test', {
+      method:'POST', headers:{'content-type':'application/json'},
+      body: JSON.stringify(testUrl ? {url: testUrl} : {})
+    });
+    const tj = await tr.json();
+    if(!tr.ok || !tj.ok){
+      const em = tj.error || ('HTTP ' + tr.status);
+      const tip = payload.mode === 'browser'
+        ? ' Try closing your browser or use the "cookies.txt (Recommended)" tab instead.'
+        : ' Make sure you exported cookies while signed in on youtube.com.';
+      setYtAuthMsg('⚠️ Saved, but YouTube test failed: ' + em + tip, 'err');
+      return;
+    }
+    setYtAuthMsg('✔ YouTube connected &amp; verified! (' + (tj.title || 'OK') + ') — you can transcribe YouTube links now.', 'okc');
+  }catch(err){
+    setYtAuthMsg('✖ ' + err.message, 'err');
+  }finally{
+    btn.disabled = false;
+  }
+}
+
+$('#btnYtSaveFile').addEventListener('click', ()=>{
+  saveAndTestYt({mode:'cookies_file', cookies: $('#ytCookiesText').value}, $('#btnYtSaveFile'));
+});
+
+$('#btnYtSaveBrowser').addEventListener('click', ()=>{
+  saveAndTestYt({mode:'browser', browser: $('#ytBrowser').value}, $('#btnYtSaveBrowser'));
+});
+
+async function clearYtAuth(){
+  try{
+    const r = await fetch('/api/yt-auth', {
+      method:'POST', headers:{'content-type':'application/json'},
+      body: JSON.stringify({mode:'none'})
+    });
+    if(r.ok) renderYtAuth(await r.json());
+    $('#ytCookiesText').value = '';
+    $('#ytFileLabel').textContent = 'No file chosen';
+    setYtAuthMsg('Disconnected local YouTube cookies.', '');
+  }catch(err){
+    setYtAuthMsg('✖ ' + err.message, 'err');
+  }
+}
+$('#btnYtClear').addEventListener('click', clearYtAuth);
+$('#btnYtClear2').addEventListener('click', clearYtAuth);
+
 function renderAuth(info){
   if(info && info.loggedIn){
-    $('#authWho').innerHTML = '✅ Signed in as <b>' + (info.email || 'Songscription account') + '</b>';
+    $('#authWho').style.display = '';
+    $('#authWho').innerHTML = '· ✅ Songscription: <b>' + (info.email || 'signed in') + '</b>';
     $('#btnToggleLogin').style.display = 'none';
     $('#btnLogout').style.display = '';
     $('#authPanel').classList.remove('open');
   }else{
-    $('#authWho').textContent = '🔓 Anonymous mode (public / shared scores only)';
+    $('#authWho').style.display = 'none';
+    $('#authWho').textContent = '';
     $('#btnToggleLogin').style.display = '';
     $('#btnLogout').style.display = 'none';
   }
@@ -440,13 +763,14 @@ $('#btnOAuthGoogle').addEventListener('click', ()=>startOAuth('google'));
 $('#btnOAuthApple').addEventListener('click', ()=>startOAuth('apple'));
 
 $('#btnToggleLogin').addEventListener('click', ()=>{
+  $('#ytAuthPanel').classList.remove('open');
   $('#authPanel').classList.toggle('open');
   setAuthMsg('');
 });
 
-document.querySelectorAll('.tab').forEach(btn=>{
+document.querySelectorAll('#authPanel .tab').forEach(btn=>{
   btn.addEventListener('click', ()=>{
-    document.querySelectorAll('.tab').forEach(b=>b.classList.remove('active'));
+    document.querySelectorAll('#authPanel .tab').forEach(b=>b.classList.remove('active'));
     btn.classList.add('active');
     const t = btn.dataset.tab;
     $('#tabPw').style.display = t === 'pw' ? '' : 'none';
@@ -529,8 +853,28 @@ $('#go').addEventListener('click', load);
 $('#url').addEventListener('keydown', e => { if(e.key==='Enter') load(); });
 
 let pendingLink = null;
+let pendingFile = null;
 let activeJobId = null;
 let jobTimer = null;
+let localEngineInfo = {available: false, cuda: false, gpu: null};
+
+(async function checkHealth(){
+  try{
+    const r = await fetch('/api/health');
+    if(!r.ok) return;
+    const h = await r.json();
+    if(h.localEngine){
+      localEngineInfo = h.localEngine;
+      const b = $('#engineBadge');
+      if(h.localEngine.available){
+        b.style.display = '';
+        b.textContent = h.localEngine.cuda ? ('⚡ Local GPU: ' + (h.localEngine.gpu || 'CUDA')) : '⚡ Local CPU Engine';
+        b.style.background = '#183326';
+        b.style.color = 'var(--ok)';
+      }
+    }
+  }catch(_){}
+})();
 
 function fmtSec(s){
   if(s == null || isNaN(s)) return '?';
@@ -539,18 +883,47 @@ function fmtSec(s){
   return m + ':' + String(sec).padStart(2, '0');
 }
 
+function renderInstrumentChips(el, instruments, isSolo){
+  if(!instruments || !instruments.length){ el.style.display = 'none'; return; }
+  el.style.display = 'flex';
+  el.innerHTML = instruments
+    .filter(x => x.name === 'piano' || x.present || x.pct >= 3.0)
+    .map(x => {
+      if(x.name === 'piano'){
+        return '<span class="seg-chip done">🎹 Piano ' + x.pct + '% (' + (isSolo ? 'solo original' : 'isolated 1:1') + ')</span>';
+      }
+      return '<span class="seg-chip" style="opacity:.75">🚫 ' + x.label + ' ' + x.pct + '% (excluded)</span>';
+    }).join('');
+}
+
 function showScoreResult(j){
   cur = j;
   $('#sTitle').textContent = j.title;
   const bits = [];
-  if(j.stitchedChunks && j.stitchedChunks > 1) bits.push('stitched from ' + j.stitchedChunks + ' seamless segments');
-  if(j.bars) bits.push(j.bars + ' measures');
-  if(j.seconds && j.fullSeconds && j.fullSeconds - j.seconds > 15 && !j.stitchedChunks)
-    bits.push('transcription ' + fmtSec(j.seconds) + ' of ' + fmtSec(j.fullSeconds));
-  else if(j.seconds) bits.push('~' + fmtSec(j.seconds));
+  if(j.engine === 'local'){
+    const mCnt = j.ensemble && j.ensemble.models ? (j.ensemble.models + '-Model Ensemble') : 'Local Piano Engine';
+    bits.push(mCnt + (j.device === 'cuda' ? ' (GPU)' : ''));
+    if(j.key) bits.push(j.key);
+    if(j.time) bits.push(j.time);
+    if(j.tempo) bits.push(j.tempo + ' BPM');
+    if(j.bars) bits.push(j.bars + ' bars');
+    if(j.notes) bits.push(j.notes + ' notes (RH ' + (j.rightHand||0) + ' / LH ' + (j.leftHand||0) + ')');
+    if(j.ensemble && j.ensemble.singleDropped > 0) bits.push(j.ensemble.singleDropped + ' ghost notes filtered');
+    if(j.bleedFilteredCount > 0) bits.push(j.bleedFilteredCount + ' bleed notes removed');
+    if(j.elapsedSec) bits.push(j.elapsedSec + 's');
+  }else{
+    if(j.stitchedChunks && j.stitchedChunks > 1) bits.push('stitched from ' + j.stitchedChunks + ' seamless segments');
+    if(j.bars) bits.push(j.bars + ' measures');
+    if(j.seconds && j.fullSeconds && j.fullSeconds - j.seconds > 15 && !j.stitchedChunks)
+      bits.push('transcription ' + fmtSec(j.seconds) + ' of ' + fmtSec(j.fullSeconds));
+    else if(j.seconds) bits.push('~' + fmtSec(j.seconds));
+  }
   $('#sMeta').textContent = bits.join(' · ') || 'ready';
-  const isCut = Boolean(!j.stitchedChunks && j.fullSeconds && j.seconds && j.fullSeconds - j.seconds > 15);
+  renderInstrumentChips($('#sInstruments'), j.instruments, j.isSoloPiano);
+  const isCut = Boolean(j.engine !== 'local' && !j.stitchedChunks && j.fullSeconds && j.seconds && j.fullSeconds - j.seconds > 15);
   $('#cutNotice').classList.toggle('show', isCut);
+  $('#fmtScoreMidi').style.display = j.caps.scoremidi ? '' : 'none';
+  $('#fmtPianoStem').style.display = j.caps.pianostem ? '' : 'none';
   document.getElementById('infoCard').classList.add('loaded');
   document.getElementById('infoCard').style.display = 'block';
   document.querySelectorAll('.fmt').forEach(el=>{
@@ -567,7 +940,27 @@ function saveSettings(s){
   try{ localStorage.setItem('sg_dl_settings', JSON.stringify(s)); }catch(_){}
 }
 
+function updateEngineUI(){
+  const eng = $('#cfgEngine').value;
+  const isLocal = (eng === 'local');
+  $('#localEngineBox').style.display = isLocal ? '' : 'none';
+  $('#sgEngineBox').style.display = isLocal ? 'none' : '';
+  const tierEl = $('#cfgTier');
+  if(isLocal){
+    const le = (pendingLink && pendingLink.localEngine) || localEngineInfo;
+    tierEl.textContent = le.cuda ? ('⚡ GPU: ' + (le.gpu || 'CUDA')) : '⚡ Local CPU';
+    tierEl.className = 'pill ok';
+    $('#btnStartConvert').textContent = pendingFile ? 'Upload & Transcribe Piano' : 'Transcribe Clean Piano (Local)';
+  }else{
+    const tier = (pendingLink && pendingLink.tier) || {};
+    tierEl.textContent = 'Tier: ' + (tier.type || 'free') + ' · max ' + Math.round(tier.maxChunkSeconds || 30) + 's/part';
+    tierEl.className = 'pill ' + ((tier.maxChunkSeconds || 30) >= 60 ? 'ok' : 'warn');
+    $('#btnStartConvert').textContent = 'Save & Convert Full Song';
+  }
+}
+
 function updateSettingsVisibility(){
+  updateEngineUI();
   if(!pendingLink) return;
   const instId = $('#cfgInstrument').value;
   const info = (pendingLink.instruments || []).find(x => x.id === instId) || {};
@@ -582,23 +975,44 @@ function updateSettingsVisibility(){
   $('#fgLyricsText').style.display = (info.supportsLyrics && $('#cfgLyricsMode').value === 'manual') ? '' : 'none';
 }
 
+$('#cfgEngine').addEventListener('change', updateSettingsVisibility);
 $('#cfgInstrument').addEventListener('change', updateSettingsVisibility);
 $('#cfgLyricsMode').addEventListener('change', updateSettingsVisibility);
 
-function openSettingsModal(data){
+function openSettingsModal(data, fileObj){
   pendingLink = data;
+  pendingFile = fileObj || null;
   const saved = loadSavedSettings();
   $('#cfgTitle').value = data.title || '';
   $('#cfgPlatform').textContent = data.platform || 'Music Link';
-  $('#cfgDuration').textContent = data.duration ? ('Length: ' + fmtSec(data.duration)) : 'Length: detected automatically';
+  $('#cfgDuration').textContent = data.duration ? ('Length: ' + fmtSec(data.duration)) : (fileObj ? ((fileObj.size/1048576).toFixed(1) + ' MB') : 'Length: auto');
   const thumb = $('#cfgThumb');
   if(data.thumbnail){ thumb.src = data.thumbnail; thumb.style.display = ''; }
   else { thumb.style.display = 'none'; }
 
-  const tier = data.tier || {};
-  const tierEl = $('#cfgTier');
-  tierEl.textContent = 'Tier: ' + (tier.type || 'free') + ' · max ' + Math.round(tier.maxChunkSeconds || 30) + 's/part';
-  tierEl.className = 'pill ' + ((tier.maxChunkSeconds || 30) >= 60 ? 'ok' : 'warn');
+  const le = data.localEngine || localEngineInfo;
+  const engSel = $('#cfgEngine');
+  const optLocal = engSel.querySelector('option[value="local"]');
+  const optSg = engSel.querySelector('option[value="songscription"]');
+  optLocal.disabled = !le.available;
+  optSg.disabled = Boolean(data.localOnly || fileObj);
+  if(data.localOnly || fileObj){
+    engSel.value = 'local';
+  }else if(le.available){
+    engSel.value = saved.engine || 'local';
+  }else{
+    engSel.value = 'songscription';
+  }
+
+  $('#cfgLocalNote').textContent = data.note || 'Detects other instruments and strips them out automatically, leaving only clean 1:1 piano notes, accurate durations, and sheet music.';
+  $('#cfgQuality').value = saved.quality || 'max';
+  $('#cfgStemMode').value = saved.stemMode || 'auto';
+  $('#cfgBleedFilter').value = saved.bleedFilter || 'auto';
+  $('#cfgLocalTimeSig').value = saved.localTimeSig || 'auto';
+  $('#cfgLocalKeySig').value = saved.localKeySig || 'auto';
+  $('#cfgAllowTriplets').checked = saved.allowTriplets !== false;
+  $('#cfgAllow32nd').checked = Boolean(saved.allow32nd);
+  $('#cfgPedalClean').checked = saved.pedalClean !== false;
 
   const segs = data.segments || [];
   if(segs.length > 0){
@@ -646,10 +1060,32 @@ $('#btnCancelSettings').addEventListener('click', closeSettingsModal);
 function renderJob(j){
   const card = $('#jobCard');
   card.classList.add('show');
+  if(j.engine === 'local'){
+    $('#jobTitle').textContent = '🎹 ' + j.title + (j.platform ? (' · ' + j.platform) : '');
+    $('#jobSub').textContent = j.detail || j.stage || j.status;
+    const pct = Math.round((j.progress || 0) * 100);
+    $('#jobBar').style.width = pct + '%';
+    $('#btnCancelJob').style.display = (j.status === 'starting' || j.status === 'running') ? '' : 'none';
+    const segEl = $('#jobSegs');
+    if(j.instruments && j.instruments.length){
+      renderInstrumentChips(segEl, j.instruments, j.isSoloPiano);
+    }else{
+      const stages = [['downloading','Download'],['separating','6-Stem Split'],['beats','Beat This!'],['transcribing','Transkun V2'],['engraving','Notation']];
+      const curIdx = stages.findIndex(s => s[0] === j.stage);
+      segEl.style.display = 'flex';
+      segEl.innerHTML = stages.map((st, idx) => {
+        const cls = (j.status === 'done' || (curIdx >= 0 && idx < curIdx)) ? 'done' : (idx === curIdx ? 'active' : '');
+        const ic = cls === 'done' ? '✔ ' : cls === 'active' ? '⏳ ' : '';
+        return '<span class="seg-chip ' + cls + '">' + ic + st[1] + '</span>';
+      }).join('');
+    }
+    return;
+  }
   $('#jobTitle').textContent = j.title + (j.tier_label ? (' · ' + j.tier_label) : '');
   $('#jobSub').textContent = j.message || j.status;
   $('#jobBar').style.width = (j.progress || 0) + '%';
   $('#btnCancelJob').style.display = (j.status === 'running' || j.status === 'stitching') ? '' : 'none';
+  $('#jobSegs').style.display = 'flex';
   $('#jobSegs').innerHTML = (j.segments || []).map(s => {
     const cls = s.state === 'done' ? 'done' : s.state === 'error' ? 'err' : (s.state !== 'pending' ? 'active' : '');
     const icon = s.state === 'done' ? '✔ ' : s.state === 'error' ? '✖ ' : (s.state !== 'pending' ? '⏳ ' : '');
@@ -666,10 +1102,18 @@ async function pollJob(jobId){
     if(j.status === 'done'){
       clearInterval(jobTimer); jobTimer = null; activeJobId = null;
       if(j.result) showScoreResult(j.result);
-      setStatus('✔ Full song transcribed &amp; stitched — pick a format below.', 'okc');
+      setStatus(j.engine === 'local'
+        ? '✔ Clean 1:1 piano transcription &amp; sheet music ready — pick a format below.'
+        : '✔ Full song transcribed &amp; stitched — pick a format below.', 'okc');
     }else if(j.status === 'error' || j.status === 'cancelled'){
       clearInterval(jobTimer); jobTimer = null; activeJobId = null;
-      setStatus('✖ ' + (j.error || j.message || 'Transcription stopped.'), 'err');
+      const errText = j.error || j.detail || j.message || 'Transcription stopped.';
+      if(isYtBotError(errText)){
+        setStatus('✖ YouTube wants you to sign in to confirm you are not a bot — connect free YouTube cookies above, or use 📁 Upload Audio.', 'err');
+        openYtAuthPrompt(errText);
+      }else{
+        setStatus('✖ ' + errText, 'err');
+      }
     }
   }catch(_){}
 }
@@ -679,8 +1123,102 @@ $('#btnCancelJob').addEventListener('click', async ()=>{
   await fetch('/api/transcribe/cancel/' + activeJobId, {method:'POST'});
 });
 
+$('#btnUpload').addEventListener('click', ()=>{
+  if(!localEngineInfo.available){
+    setStatus('✖ Local piano engine is not installed (app/.engine missing).', 'err');
+    return;
+  }
+  $('#fileInput').value = '';
+  $('#fileInput').click();
+});
+$('#fileInput').addEventListener('change', ()=>{
+  const f = $('#fileInput').files && $('#fileInput').files[0];
+  if(!f) return;
+  const title = f.name.replace(/\.[^.]+$/, '');
+  openSettingsModal({
+    kind: 'local_file',
+    platform: 'Local File',
+    title,
+    duration: null,
+    localOnly: true,
+    localEngine: localEngineInfo,
+  }, f);
+});
+
 $('#btnStartConvert').addEventListener('click', async ()=>{
   if(!pendingLink) return;
+  const engine = $('#cfgEngine').value;
+  const title = $('#cfgTitle').value.trim() || pendingLink.title;
+  const saved = loadSavedSettings();
+  saved.engine = engine;
+  if(engine === 'local'){
+    const lset = {
+      quality: $('#cfgQuality').value,
+      stemMode: $('#cfgStemMode').value,
+      bleedFilter: $('#cfgBleedFilter').value,
+      timeSig: $('#cfgLocalTimeSig').value,
+      keySig: $('#cfgLocalKeySig').value,
+      allowTriplets: $('#cfgAllowTriplets').checked,
+      allow32nd: $('#cfgAllow32nd').checked,
+      pedalClean: $('#cfgPedalClean').checked,
+      pedalFill: true,
+    };
+    Object.assign(saved, {
+      quality: lset.quality, stemMode: lset.stemMode, bleedFilter: lset.bleedFilter,
+      localTimeSig: lset.timeSig, localKeySig: lset.keySig,
+      allowTriplets: lset.allowTriplets, allow32nd: lset.allow32nd, pedalClean: lset.pedalClean,
+    });
+    saveSettings(saved);
+    const fileToUpload = pendingFile;
+    const linkToRun = pendingLink;
+    closeSettingsModal();
+    document.getElementById('infoCard').style.display = 'none';
+    setStatus('<span class="spin"></span>Starting local 3-model AI piano transcription…');
+    try{
+      let r;
+      if(fileToUpload){
+        const qs = new URLSearchParams({
+          title,
+          quality: lset.quality,
+          stemMode: lset.stemMode,
+          bleedFilter: lset.bleedFilter,
+          timeSig: lset.timeSig,
+          keySig: lset.keySig,
+          allowTriplets: lset.allowTriplets ? '1' : '0',
+          allow32nd: lset.allow32nd ? '1' : '0',
+          pedalClean: lset.pedalClean ? '1' : '0',
+        });
+        r = await fetch('/api/transcribe/upload?' + qs.toString(), {
+          method: 'POST',
+          headers: {'X-Filename': encodeURIComponent(fileToUpload.name)},
+          body: fileToUpload,
+        });
+      }else{
+        r = await fetch('/api/transcribe/start', {
+          method: 'POST',
+          headers: {'content-type': 'application/json'},
+          body: JSON.stringify({
+            engine: 'local',
+            url: linkToRun.url,
+            title,
+            platform: linkToRun.platform,
+            settings: lset,
+          }),
+        });
+      }
+      const j = await r.json();
+      if(!r.ok) throw new Error(j.error || ('HTTP ' + r.status));
+      activeJobId = j.job_id;
+      renderJob(j);
+      setStatus('<span class="spin"></span>Running local piano engine (BS-RoFormer 6-stem → Beat This! → Transkun V2)…');
+      if(jobTimer) clearInterval(jobTimer);
+      jobTimer = setInterval(()=>pollJob(j.job_id), 1000);
+    }catch(err){
+      setStatus('✖ ' + err.message, 'err');
+    }
+    return;
+  }
+
   const settings = {
     instrument: $('#cfgInstrument').value,
     mode: $('#cfgMode').value,
@@ -691,10 +1229,12 @@ $('#btnStartConvert').addEventListener('click', async ()=>{
     lyrics_mode: $('#fgLyricsMode').style.display === 'none' ? 'none' : $('#cfgLyricsMode').value,
     lyrics: $('#cfgLyrics').value.trim(),
   };
-  saveSettings(settings);
+  Object.assign(saved, settings);
+  saveSettings(saved);
   const payload = {
+    engine: 'songscription',
     url: pendingLink.url,
-    title: $('#cfgTitle').value.trim() || pendingLink.title,
+    title,
     source: pendingLink.source,
     duration: pendingLink.duration,
     settings,
@@ -722,9 +1262,9 @@ $('#btnStartConvert').addEventListener('click', async ()=>{
 
 async function load(){
   const url = $('#url').value.trim();
-  if(!url){ setStatus('Paste a YouTube / music link or Songscription score link first.', 'err'); return; }
+  if(!url){ setStatus('Paste a YouTube, Spotify, SoundCloud, TikTok, Instagram, or Songscription link first.', 'err'); return; }
   $('#go').disabled = true;
-  setStatus('<span class="spin"></span>Inspecting link &amp; checking your Songscription tier…');
+  setStatus('<span class="spin"></span>Inspecting link…');
   try{
     const ir = await fetch('/api/inspect-link', {
       method: 'POST',
@@ -746,11 +1286,16 @@ async function load(){
       showScoreResult(j);
       setStatus('✔ Score ready — pick a format below.', 'okc');
     }else{
-      setStatus('Configure transcription settings and click "Save & Convert Full Song".', '');
-      openSettingsModal(ij);
+      setStatus('Configure transcription settings and click "Transcribe Clean Piano".', '');
+      openSettingsModal(ij, null);
     }
   }catch(err){
-    setStatus('✖ ' + err.message, 'err');
+    if(isYtBotError(err.message)){
+      setStatus('✖ YouTube wants you to sign in to confirm you are not a bot — connect free YouTube cookies above, or use 📁 Upload Audio.', 'err');
+      openYtAuthPrompt(err.message);
+    }else{
+      setStatus('✖ ' + err.message, 'err');
+    }
   }finally{
     $('#go').disabled = false;
   }
@@ -760,11 +1305,12 @@ document.querySelectorAll('.fmt').forEach(el=>{
   el.addEventListener('click', ()=>{
     if(!cur || el.classList.contains('disabled')) return;
     const fmt = el.dataset.fmt;
-    const ext = {'song-mp3':'mp3', mp3:'mp3', midi:'mid', mscz:'mscz', mscx:'mscx', musicxml:'musicxml'}[fmt];
+    const ext = {'song-mp3':'mp3', 'piano-stem':'mp3', mp3:'mp3', midi:'mid', 'score-midi':'mid', mscz:'mscz', mscx:'mscx', musicxml:'musicxml'}[fmt];
+    const suffix = {'song-mp3':' (original)', 'piano-stem':' (piano stem)', 'score-midi':' (score)'}[fmt] || '';
     setStatus('<span class="spin"></span>Preparing ' + ext.toUpperCase() + ' …');
     const a = document.createElement('a');
     a.href = '/download/' + cur.id + '/' + fmt;
-    a.download = cur.title.replace(/[^\w\s()\-\.&]/g,'_') + '.' + ext;
+    a.download = cur.title.replace(/[^\w\s()\-\.&]/g,'_') + suffix + '.' + ext;
     document.body.appendChild(a); a.click(); a.remove();
     setTimeout(()=>setStatus('✔ Downloading ' + a.download + '.', 'okc'), 400);
   });
